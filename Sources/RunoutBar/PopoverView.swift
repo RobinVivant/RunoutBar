@@ -225,10 +225,40 @@ struct Banners: View {
                 }
             }
             ForEach(model.signInsDue) { SignInBanner(signIn: $0) }
-            if summary.exhausted {
+            if model.proxy.up,
+               let billing = model.accounts.first(where: {
+                   $0.provider == .claude && !$0.isStale(at: model.now) && $0.isBillingExtraUsage
+               }) {
+                let spend = billing.extraUsageInfo?.compactSpendSummary
+                let reset = summary.freeAgainAt.map { "included resets \(Format.dayTime($0))" }
+                let detail = [spend, reset].compactMap { $0 }.joined(separator: " · ")
+                banner(symbol: "dollarsign.circle.fill", color: Palette.amber,
+                       title: "Billing extra usage on \(model.identity(billing.id).label)",
+                       detail: detail.isEmpty ? nil : detail,
+                       action: "Manage") {
+                    model.tab = .usage
+                    model.selectedAccount = billing.id
+                }
+            } else if summary.exhausted {
                 let when = summary.freeAgainAt.map { " until \(Format.dayTime($0))" } ?? ""
-                banner(symbol: "hourglass", color: Palette.red, title: "No Claude capacity left\(when)", detail: nil,
-                       action: nil, perform: nil)
+                let fallbacks = model.proxy.up
+                    ? model.accounts.filter {
+                        $0.provider == .claude && !$0.isStale(at: model.now) && $0.hasPaidFallback
+                    }
+                    : []
+                if let primary = fallbacks.first {
+                    let names = fallbacks.map { model.identity($0.id).label }.joined(separator: ", ")
+                    banner(symbol: "creditcard.fill", color: Palette.amber,
+                           title: "Included Claude quota spent",
+                           detail: "Paid fallback ready on \(names)\(when)",
+                           action: "Manage") {
+                        model.tab = .usage
+                        model.selectedAccount = primary.id
+                    }
+                } else {
+                    banner(symbol: "hourglass", color: Palette.red, title: "No Claude capacity left\(when)", detail: nil,
+                           action: nil, perform: nil)
+                }
             }
             if !model.teamClaudeDisabled, model.updateAvailable, model.tab != .sources,
                let latest = model.latestTeamClaude {

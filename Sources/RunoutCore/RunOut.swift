@@ -80,6 +80,7 @@ public struct PoolRunOut: Sendable, Hashable {
         var account: String
         var window: String
         var used: Double
+        var threshold: Double
         var reset: Date
         var duration: TimeInterval
         var untouched: Bool
@@ -88,7 +89,7 @@ public struct PoolRunOut: Sendable, Hashable {
     /// Projects run-out for the Claude pool from a mixed account list.
     public static func make(accounts: [AccountSnapshot], history: History, now: Date, threshold: Double = Levels.full,
                             week: WorkWeek, calendar: Calendar = .current) -> PoolRunOut? {
-        let claude = accounts.filter { $0.provider == .claude }
+        let claude = accounts.filter { $0.provider == .claude && !$0.isApiKey }
         guard !claude.isEmpty else { return nil }
         let lane = CapacityLane(id: "claude", provider: .claude, title: "Claude",
                                 kind: .pooled(proxy: "TeamClaude", switchThreshold: threshold),
@@ -101,7 +102,6 @@ public struct PoolRunOut: Sendable, Hashable {
     public static func make(lane: CapacityLane, history: History, now: Date, week: WorkWeek,
                             calendar: Calendar = .current) -> PoolRunOut? {
         guard !lane.accounts.isEmpty, let target = week.weekEnd(after: now, calendar: calendar) else { return nil }
-        let threshold = lane.threshold
         var slots: [Slot] = []
         for account in lane.accounts {
             guard !account.isStale(at: now), let weekly = account.weekly, let used = weekly.used,
@@ -111,20 +111,20 @@ public struct PoolRunOut: Sendable, Hashable {
                 return nil
             }
             while reset <= now { reset.addTimeInterval(duration) }  // a reset the proxy has not caught up with
-            slots.append(Slot(account: account.id, window: weekly.id, used: used, reset: reset,
-                              duration: duration, untouched: untouched))
+            let slotThreshold = account.effectiveThreshold(for: weekly.id, proxyThreshold: lane.threshold)
+            slots.append(Slot(account: account.id, window: weekly.id, used: used, threshold: slotThreshold,
+                              reset: reset, duration: duration, untouched: untouched))
         }
 
-        let budget = budget(slots, now: now, target: target, threshold: threshold, week: week, calendar: calendar)
+        let budget = budget(slots, now: now, target: target, week: week, calendar: calendar)
         if let result = pace(slots, history: history, now: now, week: week, calendar: calendar) {
-            if !slots.allSatisfy({ $0.used >= threshold }) && result.rate < 0.05 && result.totalUsed < 0.5 {
+            if !slots.allSatisfy({ $0.used >= $0.threshold }) && result.rate < 0.05 && result.totalUsed < 0.5 {
                 return PoolRunOut(at: nil, target: target, ratePerWorkHour: 0, measuredOver: result.measured,
                                   budgetPerWorkHour: budget, state: .idle, paceBasis: result.basis,
                                   quietToday: result.quietToday)
             }
             let horizon = target.addingTimeInterval(7 * 86_400)
-            let at = project(slots, rate: result.rate, now: now, horizon: horizon, threshold: threshold, week: week,
-                             calendar: calendar)
+            let at = project(slots, rate: result.rate, now: now, horizon: horizon, week: week, calendar: calendar)
             let state: State
             if let at, at < target {
                 state = at <= now || calendar.isDate(at, inSameDayAs: now) ? .critical : .short
@@ -220,21 +220,21 @@ public struct PoolRunOut: Sendable, Hashable {
                           totalUsed: totalUsed, basis: .twoWorkdays, quietToday: false)
     }
 
-    /// When every slot reaches the threshold at `rate` points per work hour, or nil if not by `horizon`.
-    static func project(_ slots: [Slot], rate: Double, now: Date, horizon: Date, threshold: Double, week: WorkWeek,
+    /// When every slot reaches its threshold at `rate` points per work hour, or nil if not by `horizon`.
+    static func project(_ slots: [Slot], rate: Double, now: Date, horizon: Date, week: WorkWeek,
                         calendar: Calendar) -> Date? {
         var slots = slots
         var time = now
         while true {
-            if slots.allSatisfy({ $0.used >= threshold }) { return time }
+            if slots.allSatisfy({ $0.used >= $0.threshold }) { return time }
             guard time < horizon, let nextReset = slots.map(\.reset).min() else { return nil }
             let until = min(nextReset, horizon)
             // Drain the open account whose week ends first, so the least capacity expires unused.
-            let open = slots.indices.filter { slots[$0].used < threshold }
+            let open = slots.indices.filter { slots[$0].used < slots[$0].threshold }
             if rate > 0, let index = open.min(by: { slots[$0].reset < slots[$1].reset }) {
-                let needed = (threshold - slots[index].used) / rate * 3600
+                let needed = (slots[index].threshold - slots[index].used) / rate * 3600
                 if let full = week.date(addingWork: needed, to: time, calendar: calendar, limit: until) {
-                    slots[index].used = threshold
+                    slots[index].used = slots[index].threshold
                     time = full
                     continue
                 }
@@ -249,10 +249,10 @@ public struct PoolRunOut: Sendable, Hashable {
     }
 
     /// The highest rate whose projection still reaches the target, by bisection.
-    static func budget(_ slots: [Slot], now: Date, target: Date, threshold: Double, week: WorkWeek,
+    static func budget(_ slots: [Slot], now: Date, target: Date, week: WorkWeek,
                        calendar: Calendar) -> Double? {
         func lasts(_ rate: Double) -> Bool {
-            project(slots, rate: rate, now: now, horizon: target, threshold: threshold, week: week,
+            project(slots, rate: rate, now: now, horizon: target, week: week,
                     calendar: calendar).map { $0 >= target } ?? true
         }
         guard lasts(1e-9) else { return nil }

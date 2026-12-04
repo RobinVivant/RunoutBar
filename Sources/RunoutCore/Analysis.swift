@@ -117,7 +117,7 @@ public enum PaceModel {
         if let forecast = window.forecast, let perHour = forecast.ratePerHour, perHour > 1e-6 {
             rate = perHour / 3600
             basis = .proxyForecast
-            if let at = forecast.reachesThresholdAt, at > now, at < reset { fullAt = at }
+            if used < threshold, let at = forecast.reachesThresholdAt, at > now, at < reset { fullAt = at }
         } else if let measured = recentRate(samples: samples, window: window.id, value: used, now: anchor,
                                             windowStart: window.windowStart) {
             rate = measured
@@ -202,18 +202,22 @@ public struct PoolSummary: Sendable, Hashable {
                             threshold: Double = Levels.full) -> PoolSummary {
         let lanes = CapacityLane.build(accounts: accounts, proxyThreshold: threshold) { $0.title ?? $0.id }
         let claudeLane = lanes.first { $0.provider == .claude }
-        let claude = accounts.filter { $0.provider == .claude }
+        let claude = accounts.filter { $0.provider == .claude && !$0.isApiKey }
         let left = claudeLane?.weeklyLeft(at: now)
-        let exhausted = !claude.isEmpty && claude.allSatisfy { $0.tier(at: now, full: threshold) == .full }
-        let freeAgain = exhausted ? claude.compactMap { $0.freeAgainAt(full: threshold) }.min() : nil
+        let exhausted = !claude.isEmpty && claude.allSatisfy {
+            $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) == .full
+        }
+        let freeAgain = exhausted ? claude.compactMap {
+            $0.freeAgainAt(full: $0.effectiveThreshold(proxyThreshold: threshold))
+        }.min() : nil
 
         var nextWall: (String, String, Date)?
         var nextRot: (String, String, Date)?
-        for account in accounts where !account.isStale(at: now) {
-            let limit = account.effectiveThreshold(proxyThreshold: threshold)
+        for account in accounts where !account.isStale(at: now) && !account.isApiKey {
             let isRoutineSwitch = account.provider == .claude
                 && (claudeLane?.hasHeadroom(excluding: account.id, at: now) ?? false)
             for window in account.windows {
+                let limit = account.effectiveThreshold(for: window.id, proxyThreshold: threshold)
                 guard let pace = PaceModel.pace(for: window, samples: history.samples(account.id), now: now,
                                                 observedAt: account.fetchedAt, threshold: limit),
                       let at = pace.fullAt else { continue }

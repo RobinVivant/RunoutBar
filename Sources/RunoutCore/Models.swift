@@ -6,6 +6,234 @@ public enum Provider: String, Codable, Sendable {
     case google
 }
 
+/// Subscription accounts meter time-window quotas; API-key accounts are metered per token/credit.
+public enum AccountKind: String, Codable, Sendable {
+    case subscription
+    case apiKey
+}
+
+/// Paid overage ("extra usage") state for an Anthropic OAuth subscription in TeamClaude.
+public struct ExtraUsage: Sendable, Hashable {
+    public enum State: Sendable, Equatable {
+        /// Actively routing requests on paid extra usage right now.
+        case billing
+        /// Enabled upstream, but blocked by a spend cap (local `maxSpend` or upstream seat limit).
+        case spendCapped
+        /// Enabled upstream and allowed in TeamClaude; ready to take fallback once included quota hits 100%.
+        case armed
+        /// Enabled upstream (credits available), but TeamClaude has not opted this account in (`allowExtraUsage: false`).
+        case availableNotArmed
+        /// Not enabled upstream.
+        case off
+    }
+
+    /// Upstream authority (`extra_usage.is_enabled`) on whether billing can happen past plan limits.
+    public var enabled: Bool
+    /// Month-to-date extra-usage spend in minor currency units (e.g. cents).
+    public var usedMinor: Double?
+    /// Upstream per-seat monthly cap in minor currency units; nil means unlimited.
+    public var limitMinor: Double?
+    public var currency: String?
+    public var exponent: Int
+    public var userDisabled: Bool
+    public var disabledReason: String?
+    /// TeamClaude opt-in (`accounts[].allowExtraUsage`).
+    public var allowed: Bool
+    /// TeamClaude preference (`accounts[].preferExtraUsage`).
+    public var preferred: Bool
+    /// TeamClaude reports this account is actively serving on paid extra usage (`onExtraUsage`).
+    public var active: Bool
+    /// Local monthly spend cap (`accounts[].maxSpend`) in major currency units (e.g. 10_000 for $10,000).
+    public var maxSpend: Double?
+    /// TeamClaude fallback tier past switchThreshold: `"free"`, `"paid"`, or nil.
+    public var fallbackTier: String?
+    /// True when TeamClaude reports `unavailable == "spend-capped"` on this account.
+    public var spendCappedByProxy: Bool
+
+    public init(enabled: Bool = false, usedMinor: Double? = nil, limitMinor: Double? = nil,
+                currency: String? = "USD", exponent: Int = 2, userDisabled: Bool = false,
+                disabledReason: String? = nil, allowed: Bool = false, preferred: Bool = false,
+                active: Bool = false, maxSpend: Double? = nil, fallbackTier: String? = nil,
+                spendCappedByProxy: Bool = false) {
+        self.enabled = enabled
+        self.usedMinor = usedMinor
+        self.limitMinor = limitMinor
+        self.currency = currency
+        self.exponent = exponent
+        self.userDisabled = userDisabled
+        self.disabledReason = disabledReason
+        self.allowed = allowed
+        self.preferred = preferred
+        self.active = active
+        self.maxSpend = maxSpend
+        self.fallbackTier = fallbackTier
+        self.spendCappedByProxy = spendCappedByProxy
+    }
+
+    public var hasValidExponent: Bool { (0...6).contains(exponent) }
+
+    public var usedMajor: Double? {
+        guard hasValidExponent, let usedMinor else { return nil }
+        return usedMinor / pow(10, Double(exponent))
+    }
+
+    public var limitMajor: Double? {
+        guard hasValidExponent, let limitMinor else { return nil }
+        return limitMinor / pow(10, Double(exponent))
+    }
+
+    /// The tighter of TeamClaude's local `maxSpend` and Anthropic's upstream per-seat cap.
+    public var effectiveCapMajor: Double? {
+        switch (maxSpend, limitMajor) {
+        case (let local?, let upstream?): return min(local, upstream)
+        case (let local?, nil): return local
+        case (nil, let upstream?): return upstream
+        case (nil, nil): return nil
+        }
+    }
+
+    public var hasSpend: Bool { (usedMinor ?? 0) > 0 }
+
+    public var isLocalCapReached: Bool {
+        guard enabled, allowed, let cap = maxSpend, cap.isFinite, cap >= 0 else { return false }
+        return (usedMajor ?? 0) >= cap
+    }
+
+    public var isUpstreamCapReached: Bool {
+        guard enabled, allowed, let limit = limitMajor, limit.isFinite, limit >= 0 else { return false }
+        return (usedMajor ?? 0) >= limit
+    }
+
+    public var isSpendCapped: Bool { spendCappedByProxy || isLocalCapReached || isUpstreamCapReached }
+
+    public var canServePaidFallback: Bool { enabled && allowed && !isSpendCapped }
+
+    /// Share of the effective spend cap used, 0 to 1, or nil when uncapped.
+    public var capFraction: Double? {
+        guard let cap = effectiveCapMajor, cap.isFinite, cap >= 0 else { return nil }
+        let used = max(0, usedMajor ?? 0)
+        if cap == 0 { return 1 }
+        return min(1, used / cap)
+    }
+
+    public var state: State {
+        if active { return .billing }
+        if isSpendCapped { return .spendCapped }
+        if enabled && allowed { return .armed }
+        if enabled { return .availableNotArmed }
+        return .off
+    }
+
+    public var formattedUsed: String? {
+        usedMajor.map { Format.money($0, currency: currency, exponent: exponent) }
+    }
+
+    public var formattedCompactUsed: String? {
+        usedMajor.map { Format.money($0, currency: currency, exponent: exponent, compact: true) }
+    }
+
+    public var formattedCap: String? {
+        effectiveCapMajor.map { Format.money($0, currency: currency, exponent: exponent) }
+    }
+
+    public var formattedCompactCap: String? {
+        effectiveCapMajor.map { Format.money($0, currency: currency, exponent: exponent, compact: true) }
+    }
+
+    /// Human-readable spend summary, e.g. "$14.35 of $10,000.00" or "$0.00 spent · out of credits".
+    public var spendSummary: String? {
+        var parts: [String] = []
+        if let used = usedMajor {
+            let usedText = Format.money(used, currency: currency, exponent: exponent)
+            if let limit = limitMajor {
+                let limitText = Format.money(limit, currency: currency, exponent: exponent)
+                parts.append("\(usedText) of \(limitText)")
+            } else {
+                parts.append("\(usedText) spent")
+            }
+        }
+        if let reason = disabledReason, !reason.isEmpty {
+            parts.append(reason.replacingOccurrences(of: "_", with: " "))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Compact spend + cap figure for rows and badges, e.g. "$14 / $10k" or "$0.00".
+    public var compactSpendSummary: String? {
+        guard let used = formattedCompactUsed else { return nil }
+        if let cap = formattedCompactCap { return "\(used) / \(cap)" }
+        return used
+    }
+}
+
+/// Prepaid monthly API credit tracked by TeamClaude for an Anthropic API-key account (`accounts[].credit`).
+public struct PrepaidCredit: Sendable, Hashable {
+    public var source: String
+    public var isEstimate: Bool
+    public var currency: String
+    public var exponent: Int
+    public var amountMinor: Double
+    public var spentMinor: Double?
+    public var remainingMinor: Double?
+    public var exceededMinor: Double?
+    public var usedFraction: Double?
+    public var cycleStart: Date?
+    public var cycleEnd: Date?
+    public var asOf: Date?
+    public var incomplete: Bool
+    public var errorMessage: String?
+
+    public init(source: String, isEstimate: Bool, currency: String = "USD", exponent: Int = 2,
+                amountMinor: Double, spentMinor: Double? = nil, remainingMinor: Double? = nil,
+                exceededMinor: Double? = nil, usedFraction: Double? = nil, cycleStart: Date? = nil,
+                cycleEnd: Date? = nil, asOf: Date? = nil, incomplete: Bool = false, errorMessage: String? = nil) {
+        self.source = source
+        self.isEstimate = isEstimate
+        self.currency = currency
+        self.exponent = exponent
+        self.amountMinor = amountMinor
+        self.spentMinor = spentMinor
+        self.remainingMinor = remainingMinor
+        self.exceededMinor = exceededMinor
+        self.usedFraction = usedFraction
+        self.cycleStart = cycleStart
+        self.cycleEnd = cycleEnd
+        self.asOf = asOf
+        self.incomplete = incomplete
+        self.errorMessage = errorMessage
+    }
+
+    private func major(_ minor: Double?) -> Double? {
+        guard (0...6).contains(exponent), let minor else { return nil }
+        return minor / pow(10, Double(exponent))
+    }
+
+    public var amountMajor: Double? { major(amountMinor) }
+    public var spentMajor: Double? { major(spentMinor) }
+    public var remainingMajor: Double? { major(remainingMinor) }
+    public var exceededMajor: Double? { major(exceededMinor) }
+
+    public var usedPercent: Double? { usedFraction.map { $0 * 100 } }
+
+    public var isExceeded: Bool { (exceededMinor ?? 0) > 0 }
+
+    /// Short headline for an account row, e.g. "$176 left", "~$42 left", or "$12 over".
+    public var compactBalance: String {
+        let prefix = isEstimate ? "~" : ""
+        if let exceeded = exceededMajor, exceeded > 0 {
+            return "\(prefix)\(Format.money(exceeded, currency: currency, exponent: exponent, compact: true)) over"
+        }
+        if let remaining = remainingMajor {
+            return "\(prefix)\(Format.money(remaining, currency: currency, exponent: exponent, compact: true)) left"
+        }
+        return errorMessage != nil ? "err" : "—"
+    }
+
+    public var sourceLabel: String {
+        source == "admin" ? "org cost report" : "proxy estimate"
+    }
+}
+
 /// The proxy's own projection for one window, converted to percent.
 public struct Forecast: Sendable, Hashable {
     /// Percent of the window per hour.
@@ -131,6 +359,8 @@ public struct AccountSnapshot: Identifiable, Sendable, Hashable {
     /// TeamClaude account name, "openai" for the Codex login, or "google.<group>" for a Google AI quota group.
     public var id: String
     public var provider: Provider
+    /// Subscription (OAuth) vs metered API-key account.
+    public var kind: AccountKind = .subscription
     /// The name the source gives the account, when its id is not one to show.
     public var title: String?
     /// What the limits cover, in the source's words: the models of a Google AI quota group.
@@ -148,8 +378,16 @@ public struct AccountSnapshot: Identifiable, Sendable, Hashable {
     public var knownSessions = 0
     public var unavailable: String?
     public var status: String?
+    /// Per-account weekly switch threshold override in percent (TeamClaude `accounts[].switchThreshold`).
+    public var switchThreshold: Double?
+    /// Per-window switch threshold overrides in percent (keyed by window id: "5h", "7d", "7d.fable", ...).
+    public var windowThresholds: [String: Double] = [:]
+    /// Rich paid-overage ("extra usage") state from TeamClaude.
+    public var extraUsageInfo: ExtraUsage?
     public var extraUsage: Bool?
     public var spend: String?
+    /// Prepaid API credit state for an Anthropic API-key account (`accounts[].credit`).
+    public var credit: PrepaidCredit?
     /// Banked resets; nil when the source reports none or the account is not eligible.
     public var resets: ResetCredits?
     public var recentRequests = 0
@@ -173,15 +411,39 @@ public struct AccountSnapshot: Identifiable, Sendable, Hashable {
         return snapshot
     }
 
+    public var isApiKey: Bool { kind == .apiKey }
+
     public func window(_ id: String) -> LimitWindow? { windows.first { $0.id == id } }
 
     /// The weekly window the pace chart and menu bar use.
     public var weekly: LimitWindow? { window("7d") ?? windows.first(where: \.isWeekly) }
 
     /// The utilization percentage at which this account stops serving requests:
-    /// TeamClaude's switch threshold for pooled Claude accounts, and 100% for direct CLIs.
+    /// TeamClaude's per-account or fleet switch threshold for pooled Claude accounts, and 100% for direct CLIs.
     public func effectiveThreshold(proxyThreshold: Double = Levels.full) -> Double {
-        provider == .claude ? proxyThreshold : 100
+        provider == .claude ? (switchThreshold ?? proxyThreshold) : 100
+    }
+
+    /// Threshold for a specific window id (e.g. "5h", "7d", "7d.fable"), honoring per-bucket overrides.
+    public func effectiveThreshold(for windowID: String, proxyThreshold: Double = Levels.full) -> Double {
+        guard provider == .claude else { return 100 }
+        return windowThresholds[windowID] ?? switchThreshold ?? proxyThreshold
+    }
+
+    /// True while TeamClaude is actively routing requests onto paid extra usage on this account.
+    public var isBillingExtraUsage: Bool { extraUsageInfo?.active == true }
+
+    /// True when the account is blocked by a spend cap (local `maxSpend` or upstream seat cap).
+    public var isSpendCapped: Bool { unavailable == "spend-capped" || extraUsageInfo?.isSpendCapped == true }
+
+    /// True when this account is armed and eligible to take paid extra-usage fallback once included quota is spent.
+    public var hasPaidFallback: Bool {
+        guard let info = extraUsageInfo, info.canServePaidFallback else { return false }
+        if status == "error" { return false }
+        if let unavailable, ["disabled", "spend-capped", "capped", "error", "entitlement", "billing"].contains(unavailable) {
+            return false
+        }
+        return true
     }
 }
 

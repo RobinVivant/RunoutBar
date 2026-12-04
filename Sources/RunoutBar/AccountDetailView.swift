@@ -10,7 +10,8 @@ struct AccountDetailView: View {
         if let account = model.account(accountID) {
             let identity = model.identity(account.id)
             let stale = account.isStale(at: model.now)
-            let threshold = account.effectiveThreshold(proxyThreshold: model.proxy.threshold)
+            let live = model.isLive(account)
+            let hoistExtraUsage = live && (account.isBillingExtraUsage || account.isSpendCapped)
             VStack(alignment: .leading, spacing: 10) {
                 Button {
                     model.selectedAccount = nil
@@ -52,6 +53,9 @@ struct AccountDetailView: View {
                         let since = account.fetchedAt.map { " since \(Format.time($0))" } ?? ""
                         Callout(symbol: "exclamationmark.triangle.fill", color: Palette.amber,
                                 text: "No fresh reading\(since). \(account.error ?? "")")
+                    } else if account.provider == .claude, !model.proxy.up {
+                        Callout(symbol: "exclamationmark.triangle.fill", color: Palette.amber,
+                                text: "TeamClaude proxy is offline; live routing and billing status unavailable.")
                     }
                     if let warning = account.warning {
                         Callout(symbol: "exclamationmark.triangle.fill", color: Palette.amber, text: warning)
@@ -59,7 +63,21 @@ struct AccountDetailView: View {
                     if account.blocked {
                         Callout(symbol: "xmark.octagon.fill", color: Palette.red, text: "Included usage blocked by the server")
                     }
-                    if let unavailable = account.unavailable {
+                    if live, account.isBillingExtraUsage {
+                        let spent = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
+                        Callout(symbol: "dollarsign.circle.fill", color: Palette.red,
+                                text: "Serving on paid extra usage\(spent)")
+                    } else if live, account.isSpendCapped {
+                        let spent = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
+                        Callout(symbol: "hand.raised.fill", color: Palette.amber,
+                                text: "Extra-usage spend cap reached\(spent); only included quota is served")
+                    } else if live, account.unavailable == "quota", account.hasPaidFallback {
+                        Callout(symbol: "creditcard.fill", color: Palette.amber,
+                                text: "Included quota full — paid extra usage fallback ready")
+                    } else if live, account.unavailable == "quota", account.extraUsageInfo?.fallbackTier == "free" {
+                        Callout(symbol: "arrow.triangle.branch", color: .secondary,
+                                text: "Past switch threshold — remaining free quota available as fallback")
+                    } else if live, let unavailable = account.unavailable {
                         Callout(symbol: "pause.circle.fill", color: .secondary, text: "Out of rotation: \(unavailable)")
                     }
                     switch account.sessionNote {
@@ -77,8 +95,21 @@ struct AccountDetailView: View {
                     directRunwayCard(entry: entry, runOut: r)
                 }
 
+                if let credit = account.credit {
+                    PrepaidCreditCard(account: account, credit: credit)
+                }
+
+                if hoistExtraUsage, let info = account.extraUsageInfo {
+                    ExtraUsageCard(account: account, info: info)
+                }
+
                 ForEach(account.windows) { window in
-                    WindowCard(account: account, window: window, identity: identity, threshold: threshold)
+                    WindowCard(account: account, window: window, identity: identity,
+                               threshold: account.effectiveThreshold(for: window.id, proxyThreshold: model.proxy.threshold))
+                }
+
+                if !hoistExtraUsage, shouldShowExtraUsageCard(account), let info = account.extraUsageInfo {
+                    ExtraUsageCard(account: account, info: info)
                 }
 
                 if let resets = account.resets { ResetsCard(account: account, resets: resets) }
@@ -191,8 +222,11 @@ struct AccountDetailView: View {
                          RelativeDateTimeFormatter().localizedString(for: last, relativeTo: model.now),
                          help: "Last request \(Format.dayTime(last))")
                 }
-                if account.provider == .claude, let extra = account.extraUsage {
+                if account.provider == .claude, !shouldShowExtraUsageCard(account), let extra = account.extraUsage {
                     fact("creditcard", "Extra usage", (extra ? "On" : "Off") + (account.spend.map { " · \($0)" } ?? ""))
+                }
+                if account.provider == .claude, let override = account.switchThreshold {
+                    fact("slider.horizontal.3", "Switch at", "\(Int(override.rounded()))%")
                 }
                 if let signIn = account.signIn {
                     GridRow {
@@ -248,6 +282,12 @@ struct AccountDetailView: View {
                 }
             }
         }
+    }
+
+    private func shouldShowExtraUsageCard(_ account: AccountSnapshot) -> Bool {
+        guard account.provider == .claude, !account.isApiKey, let info = account.extraUsageInfo else { return false }
+        return info.enabled || info.allowed || info.active || info.hasSpend
+            || info.disabledReason != nil || info.maxSpend != nil || info.isSpendCapped
     }
 
     private func fact(_ symbol: String, _ title: String, _ value: String, help: String = "") -> some View {
@@ -361,6 +401,9 @@ struct WindowTimeline: View {
         let end = window.resetsAt ?? model.now
         let (points, didReset) = trail(start: start)
         let wallAlert = pace?.fullAt != nil && !isPoolSwitch
+        let maxPoint = max(points.map(\.value).max() ?? 0, window.used ?? 0)
+        let yTop = min(max(100, ceil(maxPoint / 25) * 25), 10_000)
+        let yMarks = yTop > 100 ? [0, 50, 100, Int(yTop)] : [0, 50, 100]
         Chart {
             LineMark(x: .value("Time", start), y: .value("Used", 0), series: .value("S", "even"))
                 .foregroundStyle(Color.secondary.opacity(0.45))
@@ -391,7 +434,7 @@ struct WindowTimeline: View {
                     .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
                     .interpolationMethod(.monotone)
             }
-            if let last = points.last, let pace {
+            if let last = points.last, let pace, (window.used ?? 0) < threshold {
                 let target = pace.fullAt.map { Point(id: "proj-1", time: $0, value: threshold) }
                     ?? Point(id: "proj-1", time: end, value: pace.atReset)
                 ForEach([Point(id: "proj-0", time: last.time, value: last.value), target]) { point in
@@ -405,9 +448,9 @@ struct WindowTimeline: View {
                 .lineStyle(StrokeStyle(lineWidth: 1))
         }
         .chartXScale(domain: start...max(end, start.addingTimeInterval(60)), range: .plotDimension(endPadding: 14))
-        .chartYScale(domain: 0...100)
+        .chartYScale(domain: 0...yTop)
         .chartYAxis {
-            AxisMarks(position: .leading, values: [0, 50, 100]) { value in
+            AxisMarks(position: .leading, values: yMarks) { value in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
                 AxisValueLabel { Text("\(value.as(Int.self) ?? 0)").font(.system(size: 8.5)) }
             }

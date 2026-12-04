@@ -92,6 +92,15 @@ enum SnapshotRunner {
                 model.showResetSpentForSnapshot()
                 await render(model, scheme: scheme, to: directory.appendingPathComponent("usage-reset-\(suffix).png"))
                 await model.refresh(force: true)
+                // All Claude accounts full, one actively serving on paid extra usage.
+                model.showExtraUsageBillingForSnapshot()
+                await render(model, scheme: scheme, to: directory.appendingPathComponent("usage-billing-\(suffix).png"))
+                if let billed = model.accounts.first(where: \.isBillingExtraUsage) {
+                    model.selectedAccount = billed.id
+                    await render(model, scheme: scheme, to: directory.appendingPathComponent("detail-billing-\(suffix).png"))
+                    model.selectedAccount = nil
+                }
+                await model.refresh(force: true)
                 model.showSetupForSnapshot(.missing(traces: false), .idle, blocker: "It needs Node.js "
                     + "\(TeamClaudeInstall.minimumNode) or later, and none was found. Install Node, for example with: "
                     + "brew install node", noAccounts: true)

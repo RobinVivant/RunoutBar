@@ -101,26 +101,31 @@ swift run RunoutBar --demo
   routine TeamClaude rotations separate from hard walls), and the **Work-week runway** card
   comparing every capacity lane (`Claude` pool, `Codex`, `Gemini`, `Claude and GPT`) against Friday
   19:00 with weekly headroom and pace ratio (`0.6×`, `1.2×`). Click any lane row for its pace,
-  budget and account breakdown. Below sit banked resets, a **Weekly pace** chart (`All | Claude |
-  Direct`) where pooled handoffs stay calm while real walls highlight in amber, and account rows
-  grouped by source (`Anthropic · TeamClaude Pool`, `OpenAI · Codex`, `Google AI · Antigravity`).
-  Click any row for its window timelines, work-week runway, banked resets, models and details.
+  budget, paid-fallback status and account breakdown. Below sit banked resets, a **Weekly pace**
+  chart (`All | Claude | Direct`) where pooled handoffs stay calm while real walls highlight in
+  amber, and account rows grouped by source (`Anthropic · TeamClaude Pool`, `OpenAI · Codex`,
+  `Google AI · Antigravity`), with pills for extra usage (`credits`, `credits off`, `billing`,
+  `cap hit`) and prepaid API-key credits (`API key`). Click any row for its window timelines,
+  work-week runway, extra-usage controls, banked resets, models and details.
 - **Activity tab**: weekly usage over 6 hours, 24 hours or 7 days (`All | Claude | Direct`), burn
-  totals (`+X% in 24 h`) on every account card, and TeamClaude proxy token breakdown.
+  totals (`+X% in 24 h`) and extra-usage spend on every account card, and TeamClaude proxy token
+  breakdown.
 - **Pointer**: point at a chart for the reading at that time, and at a figure for what it is made
   of. Whatever lights up under the pointer acts on a click: a line in the pace chart, a stat tile,
   a legend entry or an activity card opens its account or tab, and the footer opens the Sources tab.
 - **Sources tab**: TeamClaude proxy status, updates, Claude routing (`teamclaude switch`), usage
-  check interval (`teamclaude probe`), ~30-day Claude OAuth sign-ins and proxy health, followed by
-  **Direct CLIs** (`OpenAI Codex` and `Google AI`) with their polling cadences and sign-ins.
+  check interval (`teamclaude probe`), extra-usage & credits overview, ~30-day Claude OAuth
+  sign-ins and proxy health, followed by **Direct CLIs** (`OpenAI Codex` and `Google AI`) with
+  their polling cadences and sign-ins.
 - **Sign-ins**: a banner with a **Reconnect** (or **Sign In**) button from 5 days before a Claude
   account's sign-in ends, and when a provider refuses a Claude, Codex or Google AI sign-in. The
   account's row and detail view say how long it has left.
 - **Notifications**: an account passes 90%, reaches its limit or comes back; every Claude account
-  is full; a sign-in is 5 days or 24 hours from its end, has expired or was refused; the proxy
-  stops responding (two failed reads in a row) or recovers; a new TeamClaude release is out (once
-  per version). Restarts started from the app do not notify. Click a sign-in notification to
-  open that sign-in in the popover.
+  is full (naming any armed paid extra-usage fallback); an account starts or stops billing extra
+  usage or reaches its spend cap; a sign-in is 5 days or 24 hours from its end, has expired or was
+  refused; the proxy stops responding (two failed reads in a row) or recovers; a new TeamClaude
+  release is out (once per version). Restarts started from the app do not notify. Click a sign-in
+  notification to open that sign-in in the popover.
 
 Pace uses the proxy's own forecast when it has one, then the rate measured over the last
 30 minutes, then the average since the window began.
@@ -131,6 +136,13 @@ Pace uses the proxy's own forecast when it has one, then the rate measured over 
   for the pooled Claude accounts, `100%` for direct Codex and Google AI buckets) over work hours
   only, using recency-weighted pace over the last two workdays so mid-week switches between models
   show promptly. See [docs/pool-run-out.md](docs/pool-run-out.md).
+- **Extra usage & API credits**: when a Claude subscription has Anthropic extra usage (overage or
+  an org credit pool) enabled, Runout Bar surfaces whether TeamClaude is allowed to fall back to it,
+  whether it is actively billing, and month-to-date spend against any local `maxSpend` or seat cap.
+  On a local proxy, the account's **Extra usage** card lets you toggle `allowExtraUsage`, set or
+  clear a monthly `maxSpend` cap, and reload TeamClaude live after confirming. Anthropic API-key
+  accounts (`type: "apikey"`) are kept separate from the subscription runway and show their
+  `accounts[].credit` balance and cycle renewal.
 - **Banked resets**: a banked reset clears an account's limits before their own reset. The app
   lists them for Claude and Codex accounts and spends one when you confirm; a spend cannot be
   undone. Its calls to Anthropic go through one queue that waits out rate limits and shows the
@@ -222,11 +234,13 @@ notifications, and Open at Login.
 - The npm registry, for the latest release of the installed proxy package (`teamrouter` or
   `@karpeleslab/teamclaude`). This is the app's only network call of its own.
 - The running proxy's control routes (`GET /teamclaude/resets`, `POST /teamclaude/resets/read`,
-  `POST /teamclaude/resets/redeem`, and `POST /teamclaude/reload` after a Codex login in the
-  proxy; or `/teamrouter/...`), using `~/.config/runout-bar/proxy-key` (`0600`) or `proxyApiKey`
-  in `config.json`. If a local proxy returns HTTP `401`, clicking **Use Local Key** copies only
-  `proxy.apiKey` from your local TeamRouter/TeamClaude config into `proxy-key` (`0600`). Runout
-  Bar never reads account credentials or imports TeamClaude's `src/` modules.
+  `POST /teamclaude/resets/redeem`, and `POST /teamclaude/reload`; or `/teamrouter/...`), using
+  `~/.config/runout-bar/proxy-key` (`0600`) or `proxyApiKey` in `config.json`. If a local proxy
+  returns HTTP `401`, clicking **Use Local Key** copies only `proxy.apiKey` from your local
+  TeamRouter/TeamClaude config into `proxy-key` (`0600`). When you explicitly save **Extra usage**
+  settings for a local proxy, Runout Bar atomically updates only `allowExtraUsage` and `maxSpend`
+  on that account entry (`0600`) and calls `/reload`. It never logs, caches or transmits OAuth
+  tokens or imports TeamClaude's `src/` modules.
 - `~/Library/Application Support/RunoutBar/history.json`: 8 days of samples for the charts and
   pace.
 - `~/Library/Application Support/RunoutBar/alerts.json`: what was last notified.

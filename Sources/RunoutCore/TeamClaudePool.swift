@@ -25,14 +25,21 @@ public enum TeamClaudePool {
         return nil
     }
 
-    /// Have the running proxy read its config again via `POST /teamclaude/reload` (or `/teamrouter/reload`).
-    /// TeamClaude's Claude login does this automatically; its Codex login does not, so the app notifies it.
-    public static func reload(dashboard: String, port: Int? = nil, apiKey: String? = nil,
-                              session: URLSession = .shared, timeout: TimeInterval = 10) async -> Bool {
+    /// Outcome of asking the running proxy to reload its config (`POST /teamclaude/reload`).
+    public enum ReloadResult: Sendable, Equatable {
+        case ok
+        case authRequired
+        case failed(String)
+    }
+
+    /// Have the running proxy read its config again via `POST /teamclaude/reload` (or `/teamrouter/reload`),
+    /// distinguishing `401` (proxy API key required) from other failures.
+    public static func reloadStatus(dashboard: String, port: Int? = nil, apiKey: String? = nil,
+                                    session: URLSession = .shared, timeout: TimeInterval = 10) async -> ReloadResult {
         guard let base = ClaudeResets.controlBaseURL(dashboard: dashboard, port: port),
               let url = ClaudeResets.endpoint(base: base, route: "reload",
                                               prefix: ClaudeResets.routePrefix(dashboard: dashboard)) else {
-            return false
+            return .failed("Could not resolve the proxy reload URL.")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -40,10 +47,29 @@ public enum TeamClaudePool {
         if let apiKey, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         }
-        guard let (_, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse else {
-            return false
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            return .failed(error.localizedDescription)
         }
-        return (200...299).contains(http.statusCode)
+        guard let http = response as? HTTPURLResponse else {
+            return .failed("The proxy returned an unexpected response.")
+        }
+        if http.statusCode == 401 { return .authRequired }
+        if (200...299).contains(http.statusCode) { return .ok }
+        if let parsed = try? JSONValue.parse(data), let err = parsed["error"]?.text, !err.isEmpty {
+            return .failed(err)
+        }
+        return .failed("The proxy returned HTTP \(http.statusCode).")
+    }
+
+    /// Have the running proxy read its config again via `POST /teamclaude/reload` (or `/teamrouter/reload`).
+    /// TeamClaude's Claude login does this automatically; its Codex login does not, so the app notifies it.
+    public static func reload(dashboard: String, port: Int? = nil, apiKey: String? = nil,
+                              session: URLSession = .shared, timeout: TimeInterval = 10) async -> Bool {
+        await reloadStatus(dashboard: dashboard, port: port, apiKey: apiKey,
+                           session: session, timeout: timeout) == .ok
     }
 }

@@ -30,18 +30,19 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
         self.threshold = threshold
     }
 
-    /// Groups accounts into capacity lanes in display order: all `.claude` accounts form one
-    /// TeamClaude pool lane at the position of the first Claude account, while each direct
-    /// Codex or Google AI account forms its own independent lane.
+    /// Groups accounts into capacity lanes in display order: all subscription `.claude` accounts form one
+    /// TeamClaude pool lane at the position of the first subscription Claude account, while each direct
+    /// Codex or Google AI account forms its own independent lane. Metered API-key accounts are excluded
+    /// from the subscription quota lane so they never blank out weekly runway.
     public static func build(accounts: [AccountSnapshot], proxyThreshold: Double = Levels.full,
                              label: (AccountSnapshot) -> String) -> [CapacityLane] {
         var lanes: [CapacityLane] = []
-        let claudeAccounts = accounts.filter { $0.provider == .claude }
+        let claudeAccounts = accounts.filter { $0.provider == .claude && !$0.isApiKey }
         var insertedClaude = false
         for account in accounts {
             switch account.provider {
             case .claude:
-                guard !insertedClaude else { continue }
+                guard !account.isApiKey, !insertedClaude else { continue }
                 insertedClaude = true
                 lanes.append(CapacityLane(
                     id: "claude",
@@ -75,37 +76,56 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
     }
 
     /// Mean percentage of weekly capacity remaining across every account in this lane.
-    /// Returns nil when any account is stale or lacks a weekly reading; returns 0 when all are at or past `threshold`.
+    /// Returns nil when any account is stale or lacks a weekly reading; returns 0 when all are at or past
+    /// their switch thresholds.
     public func weeklyLeft(at now: Date) -> Double? {
         guard !accounts.isEmpty else { return nil }
-        var values: [Double] = []
+        var pairs: [(used: Double, limit: Double)] = []
         for account in accounts {
             guard !account.isStale(at: now), let weekly = account.weekly, let used = weekly.used else { return nil }
-            values.append(used)
+            pairs.append((used, account.effectiveThreshold(proxyThreshold: threshold)))
         }
-        if values.allSatisfy({ $0 >= threshold }) { return 0 }
-        return values.map { max(0, 100 - $0) }.reduce(0, +) / Double(values.count)
+        if pairs.allSatisfy({ $0.used >= $0.limit }) { return 0 }
+        return pairs.map { max(0, 100 - $0.used) }.reduce(0, +) / Double(pairs.count)
     }
 
     public func weeklyUsed(at now: Date) -> Double? {
         weeklyLeft(at: now).map { 100 - $0 }
     }
 
-    /// Fresh accounts in this lane not yet at `threshold`.
+    /// Fresh accounts in this lane not yet at their switch threshold.
     public func openAccountsCount(at now: Date) -> Int {
-        accounts.count { !$0.isStale(at: now) && $0.tier(at: now, full: threshold) != .full }
+        accounts.count {
+            !$0.isStale(at: now) && $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) != .full
+        }
     }
 
     /// True when this is a pooled lane and another fresh account besides `accountID` still has headroom.
     public func hasHeadroom(excluding accountID: String, at now: Date) -> Bool {
         guard kind.isPooled else { return false }
         return accounts.contains {
-            $0.id != accountID && !$0.isStale(at: now) && $0.tier(at: now, full: threshold) != .full
+            $0.id != accountID && !$0.isStale(at: now)
+                && $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) != .full
         }
     }
 
     public var bankedResets: Int {
         accounts.reduce(0) { $0 + ($1.resets?.available ?? 0) }
+    }
+
+    /// Accounts in this lane actively billing on paid extra usage.
+    public var billingAccounts: [AccountSnapshot] {
+        accounts.filter(\.isBillingExtraUsage)
+    }
+
+    /// Accounts in this lane armed and eligible to take paid extra-usage fallback past 100%.
+    public var paidFallbackAccounts: [AccountSnapshot] {
+        accounts.filter(\.hasPaidFallback)
+    }
+
+    /// Accounts in this lane with extra usage enabled upstream, but not opted in on TeamClaude.
+    public var unconfiguredCreditAccounts: [AccountSnapshot] {
+        accounts.filter { $0.extraUsageInfo?.state == .availableNotArmed }
     }
 }
 

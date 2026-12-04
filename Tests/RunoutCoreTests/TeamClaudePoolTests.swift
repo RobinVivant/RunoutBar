@@ -166,11 +166,18 @@ import Testing
 
         let routerServer = try await StubServer(statusCode: 401, body: #"{"ok":false}"#)
         defer { routerServer.stop() }
-        let unauthorized = await TeamClaudePool.reload(
+        let unauthorized = await TeamClaudePool.reloadStatus(
             dashboard: "http://127.0.0.1:\(routerServer.port)/teamrouter/dashboard",
             session: session)
-        #expect(!unauthorized)
+        #expect(unauthorized == .authRequired)
         let second = try #require(await routerServer.nextRequest())
         #expect(second.path == "/teamrouter/reload")
+
+        let errorServer = try await StubServer(statusCode: 500, body: #"{"ok":false,"error":"reload failed"}"#)
+        defer { errorServer.stop() }
+        let failed = await TeamClaudePool.reloadStatus(
+            dashboard: "http://127.0.0.1:\(errorServer.port)/teamclaude/dashboard",
+            session: session)
+        #expect(failed == .failed("reload failed"))
     }
 }

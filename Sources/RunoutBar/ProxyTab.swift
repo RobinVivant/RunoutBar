@@ -13,6 +13,13 @@ struct SourcesTab: View {
         model.signIns.filter { $0.holder == .teamclaude || $0.holder == .teamclaudeCodex }
     }
 
+    private var extraUsageAccounts: [AccountSnapshot] {
+        model.accounts.filter { account in
+            guard account.provider == .claude, !account.isApiKey, let xu = account.extraUsageInfo else { return false }
+            return xu.enabled || xu.allowed || xu.active || xu.hasSpend || xu.maxSpend != nil || xu.isSpendCapped
+        }
+    }
+
     var body: some View {
         VStack(spacing: 10) {
             if !model.teamClaudeDisabled {
@@ -43,6 +50,9 @@ struct SourcesTab: View {
         }
         if model.proxy.up {
             routingCard
+        }
+        if model.proxy.up, !extraUsageAccounts.isEmpty {
+            extraUsageCard
         }
         if !teamClaudeSignIns.isEmpty {
             SignInsCard(
@@ -363,6 +373,87 @@ struct SourcesTab: View {
                 .labelsHidden()
                 .help("How often TeamClaude checks each account's usage (\(model.cliCommandName) probe)")
             }
+        }
+    }
+
+    private var extraUsageCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("Extra usage & credits").sectionTitle()
+                    Spacer()
+                    Text("click to configure").font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                }
+                ForEach(extraUsageAccounts) { account in
+                    if let xu = account.extraUsageInfo {
+                        let identity = model.identity(account.id)
+                        Button {
+                            model.tab = .usage
+                            model.selectedAccount = account.id
+                        } label: {
+                            HStack(spacing: 8) {
+                                Badge(identity: identity, size: 20)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(identity.label).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                                    Text(extraUsageDetail(account, xu))
+                                        .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                extraUsageStatusPill(account, xu)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 4)
+                        }
+                        .buttonStyle(HoverButtonStyle(cornerRadius: 7))
+                        .help("Open \(identity.label) to toggle paid fallback or adjust max spend.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func extraUsageDetail(_ account: AccountSnapshot, _ xu: ExtraUsage) -> String {
+        let live = model.isLive(account)
+        if live, xu.active {
+            return xu.compactSpendSummary.map { "Billing now · \($0)" } ?? "Billing now"
+        }
+        if live, account.isSpendCapped {
+            return xu.compactSpendSummary.map { "Spend cap reached · \($0)" } ?? "Spend cap reached"
+        }
+        if !live {
+            let cap = xu.formattedCompactCap.map { " · cap \($0)" } ?? ""
+            return xu.allowed ? "Stale reading · fallback enabled\(cap)" : "Stale reading"
+        }
+        if xu.state == .armed {
+            let zero = Format.money(0, currency: xu.currency, exponent: xu.exponent, compact: true)
+            if let cap = xu.formattedCompactCap {
+                return xu.hasSpend ? "\(xu.formattedCompactUsed ?? zero) / \(cap) cap" : "Fallback ready · cap \(cap)"
+            }
+            return xu.hasSpend ? "\(xu.formattedCompactUsed ?? zero) spent · no local cap" : "Fallback ready · no local cap"
+        }
+        if xu.state == .availableNotArmed {
+            return "Enabled upstream · off in TeamClaude"
+        }
+        return xu.spendSummary ?? "Off"
+    }
+
+    private func extraUsageStatusPill(_ account: AccountSnapshot, _ xu: ExtraUsage) -> some View {
+        guard model.isLive(account) else {
+            return Pill(text: "Stale", color: .secondary, symbol: "clock")
+        }
+        switch xu.state {
+        case .billing:
+            return Pill(text: "Billing", color: Palette.red, symbol: "dollarsign.circle.fill")
+        case .spendCapped:
+            return Pill(text: "Cap hit", color: Palette.amber, symbol: "creditcard.fill")
+        case .armed:
+            return Pill(text: "Armed", color: Palette.ok, symbol: "checkmark.shield.fill")
+        case .availableNotArmed:
+            return Pill(text: "Off", color: Palette.amber, symbol: "creditcard")
+        case .off:
+            return Pill(text: "Off", color: .secondary, symbol: "creditcard")
         }
     }
 

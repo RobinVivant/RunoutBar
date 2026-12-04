@@ -154,6 +154,12 @@ final class AppModel {
     private(set) var proxyAuthRequired = false
     /// Non-nil when saving or clearing `proxy-key` failed.
     private(set) var proxyKeyError: String?
+    /// Claude account id whose extra-usage settings are currently being saved and reloaded.
+    private(set) var extraUsageSaving: String?
+    /// Per-account error message from the last extra-usage update or reload attempt.
+    private(set) var extraUsageError: [String: String] = [:]
+    /// Account waiting for a proxy API key so `POST /teamclaude/reload` can complete.
+    private(set) var extraUsageAuthAccount: String?
 
     private(set) var reconnectPhase: ReconnectPhase = .idle
     /// The id of the sign-in `reconnectPhase` is about.
@@ -624,7 +630,27 @@ final class AppModel {
         guard !account.isStale(at: now) else { return nil }
         return PaceModel.pace(for: window, samples: history.samples(account.id), now: now,
                               observedAt: account.fetchedAt,
-                              threshold: account.effectiveThreshold(proxyThreshold: proxy.threshold))
+                              threshold: account.effectiveThreshold(for: window.id, proxyThreshold: proxy.threshold))
+    }
+
+    /// Whether `account`'s live status is trustworthy right now: fresh and, for Claude, backed by a reachable proxy.
+    func isLive(_ account: AccountSnapshot) -> Bool {
+        !account.isStale(at: now) && (account.provider != .claude || proxy.up)
+    }
+
+    /// Whether `account` is confirmed to be actively billing paid extra usage right now.
+    func isLiveBilling(_ account: AccountSnapshot) -> Bool {
+        isLive(account) && account.isBillingExtraUsage
+    }
+
+    /// Whether `account` is currently confirmed to have hit its extra-usage spend cap.
+    func isLiveSpendCapped(_ account: AccountSnapshot) -> Bool {
+        isLive(account) && account.isSpendCapped
+    }
+
+    /// Whether `account` is currently confirmed ready to serve paid extra-usage fallback.
+    func isLivePaidFallback(_ account: AccountSnapshot) -> Bool {
+        isLive(account) && account.hasPaidFallback
     }
 
     /// An account's windows, one per line, for a tooltip.
@@ -639,8 +665,13 @@ final class AppModel {
         if let signIn = account.signIn, signIn.stage(at: now) > .ok {
             lines.append("\(signIn.headline(now: now)). \(signIn.explanation(now: now))")
         }
-        if account.isStale(at: now) {
+        if account.isStale(at: now), !account.isApiKey {
             lines.append(account.fetchedAt.map { "No fresh reading since \(Format.time($0))" } ?? "No reading")
+        }
+        if let credit = account.credit {
+            var line = "Prepaid credit: \(credit.compactBalance) (\(credit.sourceLabel))"
+            if let end = credit.cycleEnd { line += " · renews \(Format.day(end))" }
+            lines.append(line)
         }
         for window in account.windows {
             guard let used = window.used else {
@@ -655,6 +686,27 @@ final class AppModel {
                 line += " · even pace \(Format.percent(elapsed * 100))"
             }
             lines.append(line)
+        }
+        if let xu = account.extraUsageInfo {
+            let spend = xu.compactSpendSummary.map { " · \($0)" } ?? ""
+            if isLive(account) {
+                switch xu.state {
+                case .billing: lines.append("Extra usage: billing now\(spend)")
+                case .spendCapped: lines.append("Extra usage: spend cap reached\(spend)")
+                case .armed: lines.append("Extra usage: fallback ready\(spend)")
+                case .availableNotArmed:
+                    lines.append("Extra usage: credits available upstream (not enabled in TeamClaude)")
+                case .off where xu.hasSpend: lines.append("Extra usage: off\(spend)")
+                case .off: break
+                }
+            } else if xu.allowed {
+                let cap = xu.formattedCompactCap.map { " · cap \($0)" } ?? ""
+                lines.append("Extra usage: enabled in TeamClaude\(cap) (live status unavailable)")
+            } else if xu.enabled {
+                lines.append("Extra usage: credits available upstream (not enabled in TeamClaude)")
+            } else if xu.hasSpend {
+                lines.append("Extra usage: off\(spend)")
+            }
         }
         return lines.joined(separator: "\n")
     }
@@ -765,6 +817,68 @@ final class AppModel {
         !demo && ProxyKeyStore.isLocalDashboard(config.dashboard) && TeamClaudeInstall.hasConfigFile()
     }
 
+    var canEditLocalTeamClaudeConfig: Bool {
+        !demo && ProxyKeyStore.isLocalDashboard(config.dashboard) && TeamClaudeInstall.hasConfigFile()
+    }
+
+    /// Updates `allowExtraUsage` and `maxSpend` for one Anthropic OAuth account in the local
+    /// TeamClaude config (`0600`) and asks the running proxy to reload.
+    @discardableResult
+    func updateExtraUsage(account: String, allow: Bool, maxSpend: Double?) async -> Bool {
+        if refusedInDemo() { return false }
+        guard extraUsageSaving == nil else { return false }
+        extraUsageSaving = account
+        extraUsageError[account] = nil
+        defer { extraUsageSaving = nil }
+        do {
+            try TeamClaudeExtraUsageConfig.update(
+                account: account,
+                settings: .init(allowExtraUsage: allow, maxSpend: maxSpend),
+                dashboard: config.dashboard
+            )
+        } catch {
+            extraUsageError[account] = error.localizedDescription
+            return false
+        }
+        return await reloadForExtraUsage(account: account, allow: allow, maxSpend: maxSpend)
+    }
+
+    private func reloadForExtraUsage(account: String, allow: Bool?, maxSpend: Double?) async -> Bool {
+        let result = await TeamClaudePool.reloadStatus(
+            dashboard: config.dashboard, port: proxy.port, apiKey: effectiveProxyApiKey)
+        switch result {
+        case .ok:
+            proxyAuthRequired = false
+            extraUsageAuthAccount = nil
+            extraUsageError[account] = nil
+            await refresh(force: true)
+            let name = identity(account).label
+            if let allow {
+                if allow {
+                    let info = accounts.first { $0.id == account }?.extraUsageInfo
+                    let cap = maxSpend.map {
+                        " (cap \(Format.money($0, currency: info?.currency ?? "USD", exponent: info?.exponent ?? 2, compact: true)))"
+                    } ?? ""
+                    flash("Extra usage enabled on \(name)\(cap)")
+                } else {
+                    flash("Extra usage disabled on \(name)")
+                }
+            } else {
+                flash("Reloaded TeamClaude for \(name)")
+            }
+            return true
+        case .authRequired:
+            proxyAuthRequired = true
+            extraUsageAuthAccount = account
+            extraUsageError[account] = "Saved to TeamClaude config, but reload needs the proxy API key (401)."
+            return false
+        case .failed(let message):
+            extraUsageAuthAccount = nil
+            extraUsageError[account] = "Saved to TeamClaude config, but reload failed: \(message)"
+            return false
+        }
+    }
+
     func importLocalProxyApiKey(retryAccount: String? = nil) {
         if refusedInDemo() { return }
         do {
@@ -785,6 +899,14 @@ final class AppModel {
             proxyKeyError = nil
             proxyAuthRequired = false
             claudeResetsError = claudeResetsError.filter { !$0.value.authRequired }
+            if let pendingExtra = extraUsageAuthAccount, extraUsageSaving == nil {
+                Task {
+                    extraUsageSaving = pendingExtra
+                    extraUsageError[pendingExtra] = nil
+                    defer { extraUsageSaving = nil }
+                    _ = await reloadForExtraUsage(account: pendingExtra, allow: nil, maxSpend: nil)
+                }
+            }
             if let retryAccount {
                 loadClaudeResets(retryAccount)
             } else {
@@ -1433,6 +1555,31 @@ final class AppModel {
         }
         accounts[index].unavailable = "quota"
         accounts[index].sessions = 0
+    }
+
+    /// A billing extra-usage state for snapshot rendering: every Claude account is full and one serves on credits.
+    func showExtraUsageBillingForSnapshot() {
+        guard readOnly else { return }
+        var billedIndex: Int?
+        for idx in accounts.indices where accounts[idx].provider == .claude && !accounts[idx].isApiKey {
+            for w in accounts[idx].windows.indices where accounts[idx].windows[w].isWeekly {
+                accounts[idx].windows[w].used = accounts[idx].extraUsageInfo?.allowed == true ? 104 : 98
+            }
+            accounts[idx].unavailable = "quota"
+            accounts[idx].routing = false
+            accounts[idx].sessions = 0
+            if accounts[idx].extraUsageInfo?.allowed == true, billedIndex == nil {
+                billedIndex = idx
+            }
+        }
+        if let idx = billedIndex {
+            accounts[idx].routing = true
+            accounts[idx].sessions = 3
+            accounts[idx].extraUsageInfo?.active = true
+            accounts[idx].extraUsageInfo?.usedMinor = 1_840
+            accounts[idx].extraUsageInfo?.fallbackTier = "paid"
+            accounts[idx].spend = accounts[idx].extraUsageInfo?.spendSummary
+        }
     }
 
     /// A setup state for snapshot rendering. `noAccounts` leaves the proxy running without a Claude account.

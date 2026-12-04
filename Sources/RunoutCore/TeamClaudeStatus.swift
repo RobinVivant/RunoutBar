@@ -11,6 +11,7 @@ public enum TeamClaudeStatus {
         guard status.object != nil else { throw ParseError.notAnObject }
 
         let threshold = (status["switchThreshold"]?.double ?? 0.98) * 100
+        let fleetThresholds = status["switchThresholds"]
         let current = status["currentAccounts"]?["anthropic"]?.string ?? status["currentAccount"]?.string
         let probes = status["probe"]?["accounts"]?.array ?? []
         let accounts = status["accounts"]?.array ?? []
@@ -32,7 +33,7 @@ public enum TeamClaudeStatus {
                 probe = matches.count == 1 ? matches[0] : nil
             }
             snapshots.append(claudeAccount(name: name, account: account, probe: probe, current: current,
-                                           threshold: threshold, config: config))
+                                           threshold: threshold, fleetThresholds: fleetThresholds, config: config))
         }
 
         var proxy = ProxySnapshot()
@@ -49,7 +50,13 @@ public enum TeamClaudeStatus {
         let probe = status["probe"]
         proxy.probeInterval = probe?["enabled"]?.bool == true ? (probe?["intervalSeconds"]?.int ?? 0) : 0
         let staleAfter = Levels.staleAfter(probeInterval: proxy.probeInterval)
-        for index in snapshots.indices { snapshots[index].staleAfter = staleAfter }
+        for index in snapshots.indices {
+            if snapshots[index].isApiKey {
+                snapshots[index].staleAfter = max(staleAfter, 3600)
+            } else {
+                snapshots[index].staleAfter = staleAfter
+            }
+        }
         proxy.activeSessions = status["sessions"]?["active"]?.int ?? 0
         proxy.knownSessions = status["sessions"]?["known"]?.int ?? 0
         proxy.currentAccount = current
@@ -75,42 +82,64 @@ public enum TeamClaudeStatus {
     }
 
     static func claudeAccount(name: String, account: JSONValue, probe: JSONValue?, current: String?,
-                              threshold: Double, config: AppConfig) -> AccountSnapshot {
+                              threshold: Double, fleetThresholds: JSONValue? = nil, config: AppConfig) -> AccountSnapshot {
         let quota = account["quota"] ?? .object([:])
         var snapshot = AccountSnapshot(id: name, provider: .claude)
+        let isApiKey = account["type"]?.string == "apikey"
+        snapshot.kind = isApiKey ? .apiKey : .subscription
         let forecasts = quota["forecast"]
 
-        func forecast(_ key: String) -> Forecast? {
+        func forecast(_ key: String, fallbackThreshold: Double) -> Forecast? {
             guard let entry = forecasts?[key], entry.object != nil else { return nil }
             let rate = entry["ratePerHour"]?.double.map { $0 * 100 }
             return Forecast(ratePerHour: rate, reachesThresholdAt: date(fromMillis: entry["reachesThresholdAt"]),
-                            threshold: (entry["threshold"]?.double ?? threshold / 100) * 100)
+                            threshold: (entry["threshold"]?.double ?? fallbackThreshold / 100) * 100)
         }
 
-        switch sessionWindow(quota: quota, configuredNoLimit: config.noFiveHourLimit(name)) {
-        case .present:
-            snapshot.windows.append(LimitWindow(id: "5h", title: "5-hour", used: percent(quota["unified5h"]),
-                                                resetsAt: date(fromMillis: quota["unified5hReset"]),
-                                                duration: fiveHours, forecast: forecast("unified5h")))
-        case .absent(let note):
-            snapshot.sessionNote = note
-        }
-        snapshot.windows.append(LimitWindow(id: "7d", title: "Weekly", used: percent(quota["unified7d"]),
-                                            resetsAt: date(fromMillis: quota["unified7dReset"]),
-                                            duration: week, forecast: forecast("unified7d")))
-        for (model, scoped) in (quota["scopedWeekly"]?.object ?? [:]).sorted(by: { $0.key < $1.key }) {
-            let key = "unified7d" + model.prefix(1).uppercased() + model.dropFirst()
-            snapshot.windows.append(LimitWindow(id: "7d.\(model)", title: "\(model.capitalized) weekly",
-                                                used: percent(scoped["utilization"]),
-                                                resetsAt: date(fromMillis: scoped["resetAt"]),
-                                                duration: week, forecast: forecast(key)))
+        if isApiKey {
+            snapshot.credit = prepaidCredit(account["credit"])
+        } else {
+            let acctThreshold = account["switchThreshold"]
+            let threshold5h = resolveThreshold(account: acctThreshold, fleet: fleetThresholds, fallback: threshold,
+                                               bucket: "unified5h")
+            let threshold7d = resolveThreshold(account: acctThreshold, fleet: fleetThresholds, fallback: threshold,
+                                               bucket: "unified7d")
+            if abs(threshold7d - threshold) > 1e-9 { snapshot.switchThreshold = threshold7d }
+            if abs(threshold5h - threshold7d) > 1e-9 { snapshot.windowThresholds["5h"] = threshold5h }
+
+            switch sessionWindow(quota: quota, configuredNoLimit: config.noFiveHourLimit(name)) {
+            case .present:
+                snapshot.windows.append(LimitWindow(id: "5h", title: "5-hour", used: percent(quota["unified5h"]),
+                                                    resetsAt: date(fromMillis: quota["unified5hReset"]),
+                                                    duration: fiveHours,
+                                                    forecast: forecast("unified5h", fallbackThreshold: threshold5h)))
+            case .absent(let note):
+                snapshot.sessionNote = note
+            }
+            snapshot.windows.append(LimitWindow(id: "7d", title: "Weekly", used: percent(quota["unified7d"]),
+                                                resetsAt: date(fromMillis: quota["unified7dReset"]),
+                                                duration: week,
+                                                forecast: forecast("unified7d", fallbackThreshold: threshold7d)))
+            for (model, scoped) in (quota["scopedWeekly"]?.object ?? [:]).sorted(by: { $0.key < $1.key }) {
+                let key = "unified7d" + model.prefix(1).uppercased() + model.dropFirst()
+                let scopedThreshold = resolveThreshold(account: acctThreshold, fleet: fleetThresholds,
+                                                       fallback: threshold, bucket: key)
+                let windowID = "7d.\(model)"
+                if abs(scopedThreshold - threshold7d) > 1e-9 { snapshot.windowThresholds[windowID] = scopedThreshold }
+                snapshot.windows.append(LimitWindow(id: windowID, title: "\(model.capitalized) weekly",
+                                                    used: percent(scoped["utilization"]),
+                                                    resetsAt: date(fromMillis: scoped["resetAt"]),
+                                                    duration: week,
+                                                    forecast: forecast(key, fallbackThreshold: scopedThreshold)))
+            }
         }
 
-        snapshot.fetchedAt = quotaFetchedAt(quota: quota, probe: probe)
         snapshot.warning = probeWarning(probe?["error"]?.text)
-        if let spend = quota["spend"], spend.object != nil {
+        let extraInfo = isApiKey ? nil : extraUsage(account: account, spend: quota["spend"])
+        snapshot.extraUsageInfo = extraInfo
+        if !isApiKey, let spend = quota["spend"], spend.object != nil {
             snapshot.extraUsage = spend["enabled"]?.bool
-            snapshot.spend = spendText(spend)
+            snapshot.spend = extraInfo?.spendSummary ?? spendText(spend)
         }
         snapshot.resets = resetCredits(quota["resetCredits"])
         snapshot.routing = name == current
@@ -130,7 +159,83 @@ public enum TeamClaudeStatus {
             let models = usage["recentModels"]?.object ?? [:]
             snapshot.recentModels = models.sorted { ($0.value.double ?? 0) > ($1.value.double ?? 0) }.map(\.key)
         }
+        snapshot.fetchedAt = isApiKey
+            ? (snapshot.credit?.asOf ?? snapshot.lastUsed)
+            : quotaFetchedAt(quota: quota, probe: probe)
         return snapshot
+    }
+
+    static func resolveThreshold(account: JSONValue?, fleet: JSONValue?, fallback: Double, bucket: String) -> Double {
+        func validPercent(_ value: JSONValue?) -> Double? {
+            guard let v = value?.double, v.isFinite, v > 0, v <= 1 else { return nil }
+            return (v * 10_000).rounded() / 100
+        }
+        if let account {
+            if let direct = validPercent(account) { return direct }
+            if let bucketValue = validPercent(account[bucket]) { return bucketValue }
+            if let defaultValue = validPercent(account["default"]) { return defaultValue }
+        }
+        if let fleet {
+            if let bucketValue = validPercent(fleet[bucket]) { return bucketValue }
+            if let defaultValue = validPercent(fleet["default"]) { return defaultValue }
+        }
+        return fallback
+    }
+
+    static func extraUsage(account: JSONValue, spend: JSONValue?) -> ExtraUsage? {
+        let hasSpendObject = spend?.object != nil
+        let allowed = account["allowExtraUsage"]?.bool == true
+        let preferred = account["preferExtraUsage"]?.bool == true
+        let active = account["onExtraUsage"]?.bool == true
+        let maxSpend = account["maxSpend"]?.double.flatMap {
+            $0.isFinite && $0 >= 0 && $0 <= TeamClaudeExtraUsageConfig.maxAllowedSpend ? $0 : nil
+        }
+        let fallbackTier = account["fallbackTier"]?.string
+        let spendCappedByProxy = account["unavailable"]?.string == "spend-capped"
+        guard hasSpendObject || allowed || preferred || active || maxSpend != nil || fallbackTier != nil
+            || spendCappedByProxy else {
+            return nil
+        }
+        return ExtraUsage(
+            enabled: spend?["enabled"]?.bool ?? false,
+            usedMinor: spend?["usedMinor"]?.double,
+            limitMinor: spend?["limitMinor"]?.double,
+            currency: spend?["currency"]?.string ?? "USD",
+            exponent: spend?["exponent"]?.int ?? 2,
+            userDisabled: spend?["userDisabled"]?.bool ?? false,
+            disabledReason: spend?["disabledReason"]?.string,
+            allowed: allowed,
+            preferred: preferred,
+            active: active,
+            maxSpend: maxSpend,
+            fallbackTier: fallbackTier,
+            spendCappedByProxy: spendCappedByProxy
+        )
+    }
+
+    static func prepaidCredit(_ value: JSONValue?) -> PrepaidCredit? {
+        guard let value, value.object != nil,
+              let amountMinor = value["amountMinor"]?.double, amountMinor.isFinite, amountMinor > 0 else {
+            return nil
+        }
+        let source = value["source"]?.string ?? "local"
+        let isEstimate = value["estimate"]?.bool ?? (source == "local")
+        return PrepaidCredit(
+            source: source,
+            isEstimate: isEstimate,
+            currency: value["currency"]?.string ?? "USD",
+            exponent: value["exponent"]?.int ?? 2,
+            amountMinor: amountMinor,
+            spentMinor: value["spentMinor"]?.double,
+            remainingMinor: value["remainingMinor"]?.double,
+            exceededMinor: value["exceededMinor"]?.double,
+            usedFraction: value["usedFraction"]?.double,
+            cycleStart: value["cycleStart"]?.string.flatMap(isoDate) ?? date(fromMillis: value["cycleStart"]),
+            cycleEnd: value["cycleEnd"]?.string.flatMap(isoDate) ?? date(fromMillis: value["cycleEnd"]),
+            asOf: value["asOf"]?.string.flatMap(isoDate) ?? date(fromMillis: value["asOf"]),
+            incomplete: value["incomplete"]?.bool == true || value["incomplete"]?.object != nil,
+            errorMessage: value["error"]?["message"]?.text ?? value["error"]?.text
+        )
     }
 
     /// An OAuth account's sign-in: when it lapses, where the proxy states it, and why it is refused once

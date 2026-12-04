@@ -55,12 +55,13 @@ struct Pill: View {
     var body: some View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
-            Text(text).font(.system(size: 10.5, weight: .semibold))
+            Text(text).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
         }
         .foregroundStyle(color)
         .padding(.horizontal, 7)
         .padding(.vertical, 2.5)
         .background(color.opacity(0.16), in: Capsule())
+        .fixedSize()
     }
 }
 

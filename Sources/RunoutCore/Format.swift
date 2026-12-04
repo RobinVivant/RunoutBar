@@ -68,4 +68,50 @@ public enum Format {
         let version = parts.dropFirst().prefix { Int($0) != nil && $0.count <= 2 }.joined(separator: ".")
         return family.prefix(1).uppercased() + family.dropFirst() + (version.isEmpty ? "" : " " + version)
     }
+
+    private static let currencySymbols = ["USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥"]
+
+    /// "$14.35", "$10,000.00", or in compact form "$14", "$10k", "$1.5k".
+    public static func money(_ major: Double, currency: String? = "USD", exponent: Int = 2,
+                             compact: Bool = false) -> String {
+        guard major.isFinite, (0...6).contains(exponent) else { return "—" }
+        let code = (currency ?? "").uppercased()
+        let symbol = currencySymbols[code]
+        let negative = major < 0
+        let value = abs(major)
+        let prefix = (negative ? "-" : "") + (symbol ?? "")
+        let suffix = symbol == nil && !code.isEmpty ? " \(code)" : ""
+
+        if compact {
+            let formatted: String
+            if value >= 1_000_000 {
+                formatted = compactScaled(value / 1_000_000) + "M"
+            } else if value >= 1_000 {
+                formatted = compactScaled(value / 1_000) + "k"
+            } else if value == 0 || value >= 100 || value.rounded() == value {
+                formatted = String(Int(value.rounded()))
+            } else if value >= 10 {
+                formatted = String(format: "%.0f", value)
+            } else {
+                formatted = String(format: "%.\(min(exponent, 2))f", value)
+            }
+            return prefix + formatted + suffix
+        }
+
+        let numberFormatter = NumberFormatter()
+        numberFormatter.locale = Locale(identifier: "en_US_POSIX")
+        numberFormatter.numberStyle = .decimal
+        numberFormatter.minimumFractionDigits = exponent
+        numberFormatter.maximumFractionDigits = exponent
+        numberFormatter.usesGroupingSeparator = true
+        let text = numberFormatter.string(from: NSNumber(value: value))
+            ?? String(format: "%.\(exponent)f", value)
+        return prefix + text + suffix
+    }
+
+    private static func compactScaled(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        if rounded.rounded() == rounded, rounded < Double(Int.max) { return String(Int(rounded)) }
+        return String(format: "%.1f", rounded)
+    }
 }

@@ -60,6 +60,8 @@ enum DemoData {
                 account.recentModels = ["claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5"]
                 account.extraUsage = false
                 account.spend = "$0.00 spent"
+                account.extraUsageInfo = ExtraUsage(enabled: false, usedMinor: 0, limitMinor: nil, currency: "USD",
+                                                    exponent: 2, userDisabled: true)
                 account.resets = ResetCredits(available: 3, usableNow: 3, fableOnly: 2,
                                               nextExpiry: now.addingTimeInterval(23 * 86_400), seenAt: now)
                 account.signIn = SignIn(holder: .teamclaude, account: entry.id, expiresAt: now.addingTimeInterval(26 * 86_400))
@@ -73,6 +75,10 @@ enum DemoData {
                 account.lastUsed = now.addingTimeInterval(-340)
                 account.tokens = TokenTotals(input: 96_000, output: 280_000, cacheRead: 41_000_000, cacheCreation: 2_100_000)
                 account.recentModels = ["claude-sonnet-5-5"]
+                account.extraUsage = true
+                account.spend = "$0.00 spent"
+                account.extraUsageInfo = ExtraUsage(enabled: true, usedMinor: 0, limitMinor: nil, currency: "USD",
+                                                    exponent: 2, allowed: true, active: false, maxSpend: 10_000)
                 account.resets = ResetCredits(available: 1, usableNow: 1, nextExpiry: now.addingTimeInterval(40 * 86_400),
                                               seenAt: now)
                 account.signIn = SignIn(holder: .teamclaude, account: entry.id, expiresAt: now.addingTimeInterval(11 * 86_400))
