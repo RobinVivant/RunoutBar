@@ -76,6 +76,11 @@ struct UsageTab: View {
         switch section.provider {
         case .claude:
             if !model.proxy.up { return "Proxy down" }
+            if let billing = section.accounts.first(where: { !$0.isStale(at: model.now) && $0.isBillingExtraUsage }) {
+                let spend = billing.extraUsageInfo?.compactSpendSummary
+                return ["Billing → \(model.identity(billing.id).label)", spend].compactMap { $0 }
+                    .joined(separator: " · ")
+            }
             let routed = section.accounts.first(where: \.routing).map { "Routing → \(model.identity($0.id).label)" }
             let left = model.lanes.first { $0.provider == .claude }?.weeklyLeft(at: model.now)
                 .map { "\(Int($0.rounded()))% wk left" }
@@ -89,7 +94,15 @@ struct UsageTab: View {
     }
 
     private func sectionDetailColor(_ provider: Provider) -> Color {
-        provider == .claude && !model.proxy.up ? Palette.red : .secondary
+        if provider == .claude {
+            if !model.proxy.up { return Palette.red }
+            if model.accounts.contains(where: {
+                $0.provider == .claude && !$0.isStale(at: model.now) && $0.isBillingExtraUsage
+            }) {
+                return Palette.amber
+            }
+        }
+        return .secondary
     }
 
     private func nextLimitTile(_ summary: PoolSummary) -> some View {
@@ -216,16 +229,38 @@ struct RunwayCard: View {
 
     @ViewBuilder
     private func verdict(_ global: GlobalRunOut) -> some View {
-        switch global.state {
-        case .critical:
-            let outNow = global.bottleneck?.runOut?.at.map { $0 <= model.now } ?? false
-            Pill(text: outNow ? "out" : "\(global.shortCount) critical", color: Palette.red)
-        case .short:
-            Pill(text: "\(global.shortCount) short", color: Palette.amber)
-        case .lasts:
-            Pill(text: "all last", color: Palette.ok, symbol: "checkmark")
-        case .idle:
-            Text("idle").font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary)
+        let anyFreshBilling = global.lanes.contains {
+            $0.lane.billingAccounts.contains { model.isLiveBilling($0) }
+        }
+        let hardOutNow = global.lanes.contains { entry in
+            guard let at = entry.runOut?.at, at <= model.now else { return false }
+            let hasPaid = entry.lane.billingAccounts.contains { model.isLiveBilling($0) }
+                || entry.lane.paidFallbackAccounts.contains { model.isLivePaidFallback($0) }
+            return !hasPaid
+        }
+        if hardOutNow {
+            Pill(text: "out", color: Palette.red)
+        } else if anyFreshBilling {
+            Pill(text: "billing", color: Palette.amber)
+        } else {
+            switch global.state {
+            case .critical:
+                let outNow = global.bottleneck?.runOut?.at.map { $0 <= model.now } ?? false
+                let bottleneckFallback = global.bottleneck?.lane.paidFallbackAccounts.contains {
+                    model.isLivePaidFallback($0)
+                } ?? false
+                if outNow, bottleneckFallback {
+                    Pill(text: "paid fallback", color: Palette.amber)
+                } else {
+                    Pill(text: "\(global.shortCount) critical", color: Palette.red)
+                }
+            case .short:
+                Pill(text: "\(global.shortCount) short", color: Palette.amber)
+            case .lasts:
+                Pill(text: "all last", color: Palette.ok, symbol: "checkmark")
+            case .idle:
+                Text("idle").font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary)
+            }
         }
     }
 
@@ -299,7 +334,15 @@ struct RunwayCard: View {
 
     @ViewBuilder
     private func statusView(_ entry: LaneRunOut) -> some View {
-        if let runOut = entry.runOut {
+        if model.proxy.up, let billing = entry.lane.billingAccounts.first(where: { !$0.isStale(at: model.now) }) {
+            let label = (billing.extraUsageInfo?.hasSpend == true ? billing.extraUsageInfo?.formattedCompactUsed : nil)
+                ?? "billing"
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Palette.amber)
+                .lineLimit(1)
+        } else if let runOut = entry.runOut {
             switch runOut.state {
             case .idle:
                 Text("idle").font(.system(size: 10.5)).foregroundStyle(.tertiary)
@@ -311,11 +354,15 @@ struct RunwayCard: View {
                     .foregroundStyle(Palette.ok)
                     .lineLimit(1)
             case .short, .critical:
-                let label = runOut.at.map { $0 <= model.now ? "out" : Format.dayTime($0) } ?? "short"
+                let hasPaidFallback = model.proxy.up
+                    && entry.lane.paidFallbackAccounts.contains { !$0.isStale(at: model.now) }
+                let isOutNow = runOut.at.map { $0 <= model.now } ?? false
+                let label = isOutNow ? (hasPaidFallback ? "paid" : "out") : (runOut.at.map(Format.dayTime) ?? "short")
+                let color: Color = isOutNow && hasPaidFallback ? Palette.amber : runOut.state.color
                 Text(label)
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(runOut.state.color)
+                    .foregroundStyle(color)
                     .lineLimit(1)
             }
         } else if entry.lane.accounts.contains(where: { $0.isStale(at: model.now) || $0.error != nil }) {
@@ -340,10 +387,14 @@ struct RunwayCard: View {
                     row("Work week", model.config.workWeek.summary)
                     ForEach(lane.accounts) { account in
                         if let weekly = account.weekly, let used = weekly.used {
+                            let accountLimit = account.effectiveThreshold(for: weekly.id, proxyThreshold: lane.threshold)
                             row(model.identity(account.id).label,
-                                leftText(used: used, threshold: lane.threshold, reset: weekly.resetsAt,
+                                leftText(used: used, threshold: accountLimit, reset: weekly.resetsAt,
                                          target: r.target, unit: unit))
                         }
+                    }
+                    if let extraRow = extraUsageBreakdownRow(lane) {
+                        row(extraRow.title, extraRow.value)
                     }
                 }
                 .font(.system(size: 10.5))
@@ -367,6 +418,30 @@ struct RunwayCard: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func extraUsageBreakdownRow(_ lane: CapacityLane) -> (title: String, value: String)? {
+        let liveBilling = lane.billingAccounts.filter { model.isLiveBilling($0) }
+        if !liveBilling.isEmpty {
+            let names = liveBilling.map { model.identity($0.id).label }.joined(separator: ", ")
+            let spend = liveBilling.first?.extraUsageInfo?.compactSpendSummary.map { " · \($0)" } ?? ""
+            return ("Extra usage", "billing on \(names)\(spend)")
+        }
+        let liveFallback = lane.paidFallbackAccounts.filter { model.isLivePaidFallback($0) }
+        if !liveFallback.isEmpty {
+            let parts = liveFallback.map { account -> String in
+                let label = model.identity(account.id).label
+                if let cap = account.extraUsageInfo?.formattedCompactCap { return "\(label) (cap \(cap))" }
+                return label
+            }
+            return ("Paid fallback", "ready on \(parts.joined(separator: ", "))")
+        }
+        let liveUnconfigured = lane.unconfiguredCreditAccounts.filter { model.isLive($0) }
+        if !liveUnconfigured.isEmpty {
+            let names = liveUnconfigured.map { model.identity($0.id).label }.joined(separator: ", ")
+            return ("Credits", "available on \(names) (off in proxy)")
+        }
+        return nil
     }
 
     private func paceText(_ r: PoolRunOut, unit: String) -> String {
@@ -417,10 +492,17 @@ struct RunwayCard: View {
 
     private func laneHelp(_ entry: LaneRunOut) -> String {
         let name = entry.lane.provider == .claude ? "Claude pool" : entry.lane.title
+        var parts: [String] = []
         if let r = entry.runOut {
-            return model.runOutSentence(r, laneTitle: name) + "\nClick for pace and budget breakdown."
+            parts.append(model.runOutSentence(r, laneTitle: name))
+        } else {
+            parts.append("\(name): needs fresh weekly readings and 2 work hours of history.")
         }
-        return "\(name): needs fresh weekly readings and 2 work hours of history."
+        if let extra = extraUsageBreakdownRow(entry.lane) {
+            parts.append("\(extra.title): \(extra.value).")
+        }
+        parts.append("Click for pace and budget breakdown.")
+        return parts.joined(separator: "\n")
     }
 }
 
@@ -442,50 +524,77 @@ struct AccountRow: View {
     var body: some View {
         let identity = model.identity(account.id)
         let stale = account.isStale(at: model.now)
+        let live = model.isLive(account)
+        let liveBilling = model.isLiveBilling(account)
         let threshold = account.effectiveThreshold(proxyThreshold: model.proxy.threshold)
+        let weeklyThreshold = account.effectiveThreshold(for: "7d", proxyThreshold: model.proxy.threshold)
+        let fiveHourThreshold = account.effectiveThreshold(for: "5h", proxyThreshold: model.proxy.threshold)
         let weekly = account.weekly
         let fiveHour = account.window("5h")
         Button {
             model.selectedAccount = account.id
         } label: {
             HStack(spacing: 10) {
-                Badge(identity: identity, size: 24).opacity(stale ? 0.5 : 1)
+                Badge(identity: identity, size: 24).opacity(stale && !account.isApiKey ? 0.5 : 1)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
-                        Text(identity.label).font(.system(size: 12.5, weight: .semibold))
-                        if account.routing {
+                        Text(identity.label).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).layoutPriority(1)
+                        if account.isApiKey {
+                            Pill(text: "API key", color: .secondary, symbol: "key")
+                        }
+                        if account.routing && !liveBilling {
                             Pill(text: "routing", color: Palette.ok, symbol: "arrow.triangle.branch")
                                 .help("New Claude requests go to this account")
                         }
+                        if live { extraUsagePill }
                         if let signIn = account.signIn, signIn.stage(at: model.now) > .ok {
                             Pill(text: signInPill(signIn), color: signIn.stage(at: model.now).color, symbol: "key.fill")
                         }
                         Spacer(minLength: 0)
                         Text(subtitle(stale: stale)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    SegmentBar(used: stale ? nil : weekly?.used,
-                               even: weekly.flatMap { $0.elapsed(at: model.now) }.map { $0 * 100 },
-                               color: stale ? Color.secondary : barColor(weekly, identity, threshold: threshold))
-                    if let fiveHour, !stale {
-                        HStack(spacing: 6) {
-                            Text("5h").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
-                            CapsuleBar(used: fiveHour.used,
-                                       color: barColor(fiveHour, identity, threshold: threshold).opacity(0.8))
-                            Text(Format.percent(fiveHour.used)).font(.system(size: 9)).monospacedDigit()
-                                .foregroundStyle(fiveHour.tier(full: threshold) == .full
-                                                 ? AnyShapeStyle(Palette.red) : AnyShapeStyle(.secondary))
+                    if account.isApiKey {
+                        let creditPct = account.credit?.usedPercent
+                        let creditColor: Color = account.credit?.isExceeded == true ? Palette.red
+                            : (creditPct ?? 0) >= 85 ? Palette.amber : Color(hex: identity.color)
+                        SegmentBar(used: creditPct.map { min(100, max(0, $0)) }, even: nil, color: creditColor)
+                    } else {
+                        SegmentBar(used: stale ? nil : weekly?.used.map { min(100, $0) },
+                                   even: weekly.flatMap { $0.elapsed(at: model.now) }.map { $0 * 100 },
+                                   color: stale ? Color.secondary : barColor(weekly, identity, threshold: weeklyThreshold))
+                        if let fiveHour, !stale {
+                            HStack(spacing: 6) {
+                                Text("5h").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
+                                CapsuleBar(used: fiveHour.used,
+                                           color: barColor(fiveHour, identity, threshold: fiveHourThreshold).opacity(0.8))
+                                Text(Format.percent(fiveHour.used)).font(.system(size: 9)).monospacedDigit()
+                                    .foregroundStyle(fiveHour.tier(full: fiveHourThreshold) == .full
+                                                     ? AnyShapeStyle(Palette.red) : AnyShapeStyle(.secondary))
+                            }
                         }
                     }
                 }
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(stale ? "—" : Format.percent(account.peak))
-                        .font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(stale ? .secondary : Palette.level(account.peak, full: threshold))
-                    // The reset of the window the figure above is for, which is not always the weekly one.
-                    Text(Format.until(account.headlineReset(full: threshold), now: model.now))
-                        .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                if account.isApiKey {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(account.credit?.compactBalance ?? "key")
+                            .font(.system(size: 12, weight: .bold, design: .rounded)).monospacedDigit()
+                            .foregroundStyle(account.credit?.isExceeded == true ? Palette.red : .primary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                        Text(Format.until(account.credit?.cycleEnd, now: model.now))
+                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .frame(width: 54, alignment: .trailing)
+                } else {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(stale ? "—" : Format.percent(account.peak))
+                            .font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit()
+                            .foregroundStyle(stale ? .secondary : peakColor(threshold: threshold))
+                        // The reset of the window the figure above is for, which is not always the weekly one.
+                        Text(Format.until(account.headlineReset(full: threshold), now: model.now))
+                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .frame(width: 46, alignment: .trailing)
                 }
-                .frame(width: 46, alignment: .trailing)
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
             }
             .padding(.vertical, 6.5)
@@ -493,6 +602,47 @@ struct AccountRow: View {
         }
         .buttonStyle(HoverButtonStyle())
         .help(model.windowsSummary(account))
+    }
+
+    @ViewBuilder
+    private var extraUsagePill: some View {
+        if account.provider == .claude, !account.isApiKey, let xu = account.extraUsageInfo {
+            switch xu.state {
+            case .billing:
+                let text = xu.hasSpend ? "billing \(xu.formattedCompactUsed ?? "")" : "billing"
+                Pill(text: text.trimmingCharacters(in: .whitespaces), color: Palette.red,
+                     symbol: "dollarsign.circle.fill")
+                    .help("Serving on paid extra usage right now. Click to inspect or adjust cap.")
+            case .spendCapped:
+                Pill(text: "cap hit", color: Palette.amber, symbol: "creditcard.fill")
+                    .help("Extra-usage monthly spend cap reached.")
+            case .outOfCredits:
+                let isBillingErr = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
+                Pill(text: isBillingErr ? "billing error" : "out of credits",
+                     color: Palette.red, symbol: "exclamationmark.triangle.fill")
+                    .help(isBillingErr
+                        ? "Anthropic returned a billing error; paid fallback is paused."
+                        : "Org or account extra-usage credits are empty.")
+            case .armed:
+                Pill(text: "credits", color: Palette.amber, symbol: "creditcard")
+                    .help("Paid extra-usage fallback enabled in TeamClaude. Click to adjust cap.")
+            case .availableNotArmed:
+                Pill(text: "credits off", color: .secondary, symbol: "creditcard")
+                    .help("Extra usage is enabled on this Claude account, but off in TeamClaude. Click to enable.")
+            case .off:
+                EmptyView()
+            }
+        }
+    }
+
+    private func peakColor(threshold: Double) -> Color {
+        if model.isLiveBilling(account) { return Palette.amber }
+        switch account.tier(at: model.now, full: threshold) {
+        case .full: return Palette.red
+        case .high: return Palette.amber
+        case .ok: return Palette.ok
+        case nil: return .secondary
+        }
     }
 
     /// "sign-in 18h" while it counts down, "sign in" once it has stopped.
@@ -504,6 +654,7 @@ struct AccountRow: View {
     /// A bar takes the level of the window it draws, not of the account: after a banked reset the weekly
     /// bar is low again and must not stay red because the session window filled.
     private func barColor(_ window: LimitWindow?, _ identity: AccountIdentity, threshold: Double) -> Color {
+        if model.isLiveBilling(account) { return Palette.amber }
         switch window?.tier(full: threshold) {
         case .full: return Palette.red
         case .high: return Palette.amber
@@ -512,12 +663,52 @@ struct AccountRow: View {
     }
 
     private func subtitle(stale: Bool) -> String {
+        if account.isApiKey {
+            if let err = account.credit?.errorMessage { return err }
+            if account.sessions > 0 {
+                return "\(account.sessions) active · \(account.credit?.sourceLabel ?? "API key")"
+            }
+            return account.credit?.sourceLabel ?? "metered API key"
+        }
         if stale {
             if let fetched = account.fetchedAt { return "no fresh reading since \(Format.time(fetched))" }
             if account.signIn?.failure?.code == "signed_out" { return "not signed in" }
             return account.error ?? "no reading"
         }
+        if account.provider == .claude, !model.proxy.up {
+            return "proxy offline"
+        }
         if account.blocked { return "usage blocked" }
+        if model.isLiveBilling(account) {
+            let spend = account.extraUsageInfo?.compactSpendSummary
+            if account.sessions > 0 {
+                return ["\(account.sessions) active", spend].compactMap { $0 }.joined(separator: " · ")
+            }
+            return spend.map { "extra usage · \($0)" } ?? "extra usage"
+        }
+        if model.isLiveOutOfCredits(account) {
+            let spend = account.extraUsageInfo?.compactSpendSummary
+            let prefix = account.extraUsageInfo?.billingUnavailable == true
+                && account.extraUsageInfo?.disabledReason != "out_of_credits"
+                ? "billing error" : "out of credits"
+            return spend.map { "\(prefix) · \($0)" } ?? prefix
+        }
+        if model.isLiveSpendCapped(account) {
+            let spend = account.extraUsageInfo?.compactSpendSummary
+            return spend.map { "cap hit · \($0)" } ?? "spend cap reached"
+        }
+        if account.unavailable == "quota", model.isLivePaidFallback(account) {
+            if let xu = account.extraUsageInfo, xu.hasSpend, let spend = xu.compactSpendSummary {
+                return "fallback · \(spend)"
+            }
+            if let cap = account.extraUsageInfo?.formattedCompactCap {
+                return "fallback · cap \(cap)"
+            }
+            return "fallback ready"
+        }
+        if account.unavailable == "quota", account.extraUsageInfo?.fallbackTier == "free" {
+            return "free fallback"
+        }
         if let unavailable = account.unavailable { return "out of rotation: \(unavailable)" }
         if account.provider == .claude, account.sessions > 0 {
             return "\(account.sessions) active session\(account.sessions == 1 ? "" : "s")"
@@ -576,21 +767,23 @@ struct PaceChart: View {
     @State private var scope: Scope = .all
 
     private var hasMixedSources: Bool {
-        model.accounts.contains { $0.provider == .claude } && model.accounts.contains { $0.provider != .claude }
+        model.accounts.contains { $0.provider == .claude && !$0.isApiKey }
+            && model.accounts.contains { $0.provider != .claude }
     }
 
     private var filteredAccounts: [AccountSnapshot] {
-        guard hasMixedSources else { return model.accounts }
+        let base = model.accounts.filter { !$0.isApiKey }
+        guard hasMixedSources else { return base }
         switch scope {
-        case .all: return model.accounts
-        case .claude: return model.accounts.filter { $0.provider == .claude }
-        case .direct: return model.accounts.filter { $0.provider != .claude }
+        case .all: return base
+        case .claude: return base.filter { $0.provider == .claude }
+        case .direct: return base.filter { $0.provider != .claude }
         }
     }
 
     private var limitRule: Double {
         if hasMixedSources && scope == .direct { return 100 }
-        return model.accounts.contains { $0.provider == .claude } ? model.proxy.threshold : 100
+        return model.accounts.contains { $0.provider == .claude && !$0.isApiKey } ? model.proxy.threshold : 100
     }
 
     private var lines: [Line] {
@@ -599,7 +792,7 @@ struct PaceChart: View {
                   let start = weekly.windowStart, let duration = weekly.duration,
                   let elapsed = weekly.elapsed(at: model.now) else { return nil }
             let identity = model.identity(account.id)
-            let threshold = account.effectiveThreshold(proxyThreshold: model.proxy.threshold)
+            let threshold = account.effectiveThreshold(for: weekly.id, proxyThreshold: model.proxy.threshold)
             // The current reading is appended below; the sample recorded at this instant would duplicate it.
             let samples = model.history.samples(account.id).filter { $0.time >= start && $0.time < model.now }
             var raw = samples.compactMap { sample -> Series.Point? in
@@ -628,7 +821,7 @@ struct PaceChart: View {
             var hits = false
             let canRotate = account.provider == .claude
                 && (model.lane(for: account.id)?.hasHeadroom(excluding: account.id, at: model.now) ?? false)
-            if let pace = model.pace(account, weekly) {
+            if used < threshold, let pace = model.pace(account, weekly) {
                 let p0 = Point(id: "\(account.id)-p0", series: account.id + ".p", x: current.x, y: current.y)
                 if let fullAt = pace.fullAt {
                     hits = true
@@ -648,6 +841,9 @@ struct PaceChart: View {
 
     var body: some View {
         let lines = lines
+        let maxPoint = lines.flatMap { $0.trail.map(\.y) + [$0.now.y] }.max() ?? 0
+        let yTop = min(max(100, ceil(maxPoint / 25) * 25), 10_000)
+        let yMarks = yTop > 100 ? [0, 50, 100, Int(yTop)] : [0, 25, 50, 75, 100]
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Weekly pace").sectionTitle()
@@ -718,7 +914,7 @@ struct PaceChart: View {
                 }
             }
             .chartXScale(domain: 0...100)
-            .chartYScale(domain: 0...100)
+            .chartYScale(domain: 0...yTop)
             .chartXAxis {
                 AxisMarks(values: [0, 50, 100]) { value in
                     AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
@@ -728,7 +924,7 @@ struct PaceChart: View {
                 }
             }
             .chartYAxis {
-                AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { value in
+                AxisMarks(position: .leading, values: yMarks) { value in
                     AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                     AxisValueLabel { Text("\(value.as(Int.self) ?? 0)").font(.system(size: 9)) }
                 }

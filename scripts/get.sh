@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Download the latest released "Runout Bar.app", check it and install it. No Swift toolchain needed.
 #
-#   curl -fsSL https://raw.githubusercontent.com/RobinVivant/runout-bar/main/scripts/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/RobinVivant/RunoutBar/main/scripts/get.sh | bash
 #
 # RUNOUT_BAR_DIR      where the app goes (default: ~/Applications)
 # RUNOUT_BAR_VERSION  the release to install, such as 1.0.0 (default: the latest)
 # RUNOUT_BAR_NO_OPEN  set to 1 to install without quitting a running copy or opening the new one
 set -euo pipefail
 
-repo="https://github.com/RobinVivant/runout-bar"
+repo="https://github.com/RobinVivant/RunoutBar"
 work=""  # the download folder; global, so the exit trap can still read it after main returns
 trap '[[ -z "$work" ]] || rm -rf "$work"' EXIT
 
@@ -27,9 +27,9 @@ main() {
 
   local version="${RUNOUT_BAR_VERSION:-}"
   if [[ -z "$version" ]]; then
-    # The "latest" page redirects to the newest tag; this needs no API call and no rate limit.
+    # The "latest" page redirects to the newest tag; following redirects needs no API call and survives renames.
     local latest
-    latest="$(curl -fsSI -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")"
+    latest="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$repo/releases/latest")"
     version="${latest##*/v}"
     [[ "$latest" == */releases/tag/v* && -n "$version" ]] || fail "could not find the latest release at $repo/releases."
   fi

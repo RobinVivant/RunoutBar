@@ -130,6 +130,9 @@ struct ActivityTab: View {
 
     private var historyChart: some View {
         let points = points
+        let maxPoint = points.map(\.value).max() ?? 0
+        let yTop = min(max(100, ceil(maxPoint / 25) * 25), 10_000)
+        let yMarks = yTop > 100 ? [0, 50, 100, Int(yTop)] : [0, 25, 50, 75, 100]
         return Chart(points) { point in
             LineMark(x: .value("Time", point.time), y: .value("Used", point.value), series: .value("Account", point.account))
                 .foregroundStyle(Color(hex: model.identity(point.account).color))
@@ -141,9 +144,9 @@ struct ActivityTab: View {
         // Room at the right edge, so the label under the last tick is not cut off.
         .chartXScale(domain: model.now.addingTimeInterval(-range.seconds)...model.now,
                      range: .plotDimension(endPadding: 14))
-        .chartYScale(domain: 0...100)
+        .chartYScale(domain: 0...yTop)
         .chartYAxis {
-            AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { value in
+            AxisMarks(position: .leading, values: yMarks) { value in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
                 AxisValueLabel { Text("\(value.as(Int.self) ?? 0)").font(.system(size: 8.5)) }
             }
@@ -225,10 +228,18 @@ struct ActivityTab: View {
                         switch account.provider {
                         case .claude:
                             HStack(spacing: 12) {
-                                metric(burnValue, "in \(range.rawValue)")
+                                if account.isApiKey, let credit = account.credit {
+                                    metric(credit.compactBalance, "credit")
+                                } else {
+                                    metric(burnValue, "in \(range.rawValue)")
+                                }
                                 metric("\(account.sessions)", "active")
                                 metric("\(account.recentRequests)", "recent req.")
-                                if let tokens = account.tokens { metric(Format.count(tokens.total), "tokens") }
+                                if let xu = account.extraUsageInfo, xu.hasSpend, let spent = xu.formattedCompactUsed {
+                                    metric(spent, "extra usage")
+                                } else if let tokens = account.tokens {
+                                    metric(Format.count(tokens.total), "tokens")
+                                }
                             }
                             if !account.recentModels.isEmpty {
                                 HStack(spacing: 4) {

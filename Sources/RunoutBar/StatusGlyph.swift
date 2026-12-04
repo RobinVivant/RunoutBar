@@ -92,15 +92,28 @@ extension AppModel {
             return providerSections.map { section in
                 let bars = section.accounts.map { account in
                     let identity = identity(account.id)
-                    let fresh = !account.isStale(at: now)
-                    var color = NSColor(hex: identity.color)
-                    switch account.tier(at: now, full: account.effectiveThreshold(proxyThreshold: proxy.threshold)) {
-                    case .full: color = .systemRed
-                    case .high: color = .systemOrange
-                    default: break
+                    if account.isApiKey {
+                        let fraction = account.credit?.usedFraction.map { min(1, max(0, $0)) }
+                        let color: NSColor = account.credit?.isExceeded == true ? .systemRed
+                            : (fraction ?? 0) >= 0.85 ? .systemOrange : NSColor(hex: identity.color)
+                        return GlyphBar(fraction: fraction, color: fraction == nil ? .tertiaryLabelColor : color,
+                                        routed: account.routing)
                     }
-                    return GlyphBar(fraction: fresh ? account.peak.map { $0 / 100 } : nil,
-                                    color: fresh ? color : .tertiaryLabelColor, routed: account.routing)
+                    let fresh = !account.isStale(at: now)
+                    let liveBilling = isLiveBilling(account)
+                    var color = NSColor(hex: identity.color)
+                    if liveBilling {
+                        color = .systemOrange
+                    } else {
+                        switch account.tier(at: now, full: account.effectiveThreshold(proxyThreshold: proxy.threshold)) {
+                        case .full: color = .systemRed
+                        case .high: color = .systemOrange
+                        default: break
+                        }
+                    }
+                    return GlyphBar(fraction: fresh ? account.peak.map { min(1, $0 / 100) } : nil,
+                                    color: fresh ? color : .tertiaryLabelColor,
+                                    routed: account.routing || liveBilling)
                 }
                 return GlyphGroup(bars: bars, pooled: section.provider == .claude)
             }
@@ -112,12 +125,16 @@ extension AppModel {
                     let routedAccount = section.accounts.first(where: \.routing) ?? section.accounts.first
                     let routedIdentity = routedAccount.map { identity($0.id) }
                     let allExhausted = summary.exhausted
+                    let anyBilling = lane?.billingAccounts.contains { isLiveBilling($0) } ?? false
+                    let anyPaidFallback = lane?.paidFallbackAccounts.contains { isLivePaidFallback($0) } ?? false
                     let weeklyUsed = lane?.weeklyUsed(at: now)
                     let fraction = allExhausted ? 1.0 : weeklyUsed.map { $0 / 100 }
                     let runOutState = runOutByID["claude"]?.runOut?.state
                     let color: NSColor
                     if weeklyUsed == nil {
                         color = .tertiaryLabelColor
+                    } else if anyBilling || (allExhausted && anyPaidFallback) {
+                        color = .systemOrange
                     } else if allExhausted || runOutState == .critical {
                         color = .systemRed
                     } else if runOutState == .short {
@@ -159,15 +176,38 @@ extension AppModel {
         case .off:
             break
         case .claudeOnly:
-            if let runOut {
-                title.append(NSAttributedString(string: " " + runOutLabel(runOut),
-                                                attributes: [.font: font, .foregroundColor: runOut.state.nsColor]))
+            if proxy.up, let claudeLane = lanes.first(where: { $0.provider == .claude }),
+               let billing = claudeLane.billingAccounts.first(where: { !$0.isStale(at: now) }) {
+                let tag = (billing.extraUsageInfo?.hasSpend == true ? billing.extraUsageInfo?.formattedCompactUsed : nil)
+                    ?? "paid"
+                title.append(NSAttributedString(string: " " + tag,
+                                                attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
+            } else if let runOut {
+                let paidFallback = proxy.up && (lanes.first { $0.provider == .claude }?.paidFallbackAccounts
+                    .contains { !$0.isStale(at: now) } ?? false)
+                let isOut = runOut.at.map { $0 <= now } ?? false
+                let text = isOut && paidFallback ? "paid" : runOutLabel(runOut)
+                let color = isOut && paidFallback ? NSColor.systemOrange : runOut.state.nsColor
+                title.append(NSAttributedString(string: " " + text,
+                                                attributes: [.font: font, .foregroundColor: color]))
             }
         case .earliest:
-            if let bottleneck = globalRunOut.bottleneck, let runOut = bottleneck.runOut {
-                let text = " \(shortTag(for: bottleneck.lane)) \(runOutLabel(runOut))"
+            if proxy.up,
+               let billingLane = lanes.first(where: { $0.billingAccounts.contains { !$0.isStale(at: now) } }),
+               let billing = billingLane.billingAccounts.first(where: { !$0.isStale(at: now) }) {
+                let label = (billing.extraUsageInfo?.hasSpend == true ? billing.extraUsageInfo?.formattedCompactUsed : nil)
+                    ?? "paid"
+                let text = " \(shortTag(for: billingLane)) \(label)"
                 title.append(NSAttributedString(string: text,
-                                                attributes: [.font: font, .foregroundColor: runOut.state.nsColor]))
+                                                attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
+            } else if let bottleneck = globalRunOut.bottleneck, let runOut = bottleneck.runOut {
+                let paidFallback = proxy.up && bottleneck.lane.paidFallbackAccounts.contains { !$0.isStale(at: now) }
+                let isOut = runOut.at.map { $0 <= now } ?? false
+                let label = isOut && paidFallback ? "paid" : runOutLabel(runOut)
+                let color: NSColor = isOut && paidFallback ? .systemOrange : runOut.state.nsColor
+                let text = " \(shortTag(for: bottleneck.lane)) \(label)"
+                title.append(NSAttributedString(string: text,
+                                                attributes: [.font: font, .foregroundColor: color]))
             } else if globalRunOut.state == .lasts {
                 title.append(NSAttributedString(string: " ✓",
                                                 attributes: [.font: font, .foregroundColor: NSColor.systemGreen]))
@@ -240,8 +280,21 @@ extension AppModel {
             }
             let parts = section.accounts.map { account -> String in
                 let identity = identity(account.id)
+                if account.isApiKey {
+                    let balance = account.credit?.compactBalance ?? "API key"
+                    return "\(identity.label) \(balance)" + (account.routing ? " (routing)" : "")
+                }
                 guard !account.isStale(at: now), let peak = account.peak else { return "\(identity.label) ?" }
-                return "\(identity.label) \(shown(peak))%" + (account.routing ? " (routing)" : "")
+                var suffix = ""
+                if isLiveBilling(account) {
+                    let spend = account.extraUsageInfo?.compactSpendSummary.map { " \($0)" } ?? ""
+                    suffix = " (billing\(spend))"
+                } else if account.routing {
+                    suffix = " (routing)"
+                } else if isLivePaidFallback(account) {
+                    suffix = " (credits ready)"
+                }
+                return "\(identity.label) \(shown(peak))%\(suffix)"
             }
             lines.append("\(header): " + parts.joined(separator: " · "))
         }

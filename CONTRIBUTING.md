@@ -9,8 +9,8 @@ You need macOS 15 or later and a Swift 6 toolchain (Xcode or the Command Line To
 has no dependencies.
 
 ```bash
-git clone https://github.com/RobinVivant/runout-bar.git
-cd runout-bar
+git clone https://github.com/RobinVivant/RunoutBar.git
+cd RunoutBar
 swift build
 swift test
 ```
@@ -71,7 +71,7 @@ A change to a view should update the README screenshots:
 ```bash
 swift run RunoutBar --snapshot /tmp/runout-bar --demo
 cp /tmp/runout-bar/{usage,sources}-dark.png docs/screenshots/
-cp /tmp/runout-bar/detail-personal-dark.png docs/screenshots/detail-dark.png
+cp /tmp/runout-bar/detail-work-dark.png docs/screenshots/detail-dark.png
 cp /tmp/runout-bar/glyph.png docs/screenshots/menubar.png
 ```
 

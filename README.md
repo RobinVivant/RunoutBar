@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/RobinVivant/runout-bar/actions/workflows/ci.yml"><img src="https://github.com/RobinVivant/runout-bar/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/RobinVivant/RunoutBar/actions/workflows/ci.yml"><img src="https://github.com/RobinVivant/RunoutBar/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/macOS-15%2B-black?logo=apple" alt="macOS 15 or later">
 </p>
@@ -11,12 +11,13 @@
 Runout Bar is a macOS menu bar app that shows Claude subscription usage from a local
 [TeamClaude](https://github.com/KarpelesLab/teamclaude) proxy alongside direct Codex rate limits and
 Google AI subscription quotas as grouped level bars, with work-week runway per capacity lane, a pace
-dashboard, Claude routing controls, banked resets and one-click TeamClaude updates.
+dashboard, Claude routing and extra-usage spend controls, API-key prepaid credits, banked resets and
+one-click TeamClaude updates.
 
 <p align="center">
   <img src="docs/screenshots/usage-dark.png" width="32%" align="top" alt="Usage tab: sessions, next limit wall, work-week runway across lanes, weekly pace chart and grouped account rows">
-  <img src="docs/screenshots/detail-dark.png" width="32%" align="top" alt="Account view: weekly timelines with forecasts, banked resets and session details">
-  <img src="docs/screenshots/sources-dark.png" width="32%" align="top" alt="Sources tab: TeamClaude pooling proxy, Claude routing, updates, sign-ins and Direct CLIs">
+  <img src="docs/screenshots/detail-dark.png" width="32%" align="top" alt="Account view: 5-hour and weekly timelines, extra-usage spend and cap controls, banked resets and session details">
+  <img src="docs/screenshots/sources-dark.png" width="32%" align="top" alt="Sources tab: TeamClaude pooling proxy, Claude routing, extra-usage overview, updates, sign-ins and Direct CLIs">
 </p>
 
 The screenshots show the made-up accounts of [demo mode](#try-it-without-an-account).
@@ -31,7 +32,7 @@ disable TeamClaude when only tracking Codex or Google AI. The Codex and
 [Antigravity](https://antigravity.google) (`agy`) CLIs are optional.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RobinVivant/runout-bar/main/scripts/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RobinVivant/RunoutBar/main/scripts/get.sh | bash
 ```
 
 The [script](scripts/get.sh) downloads the latest release, checks it against its SHA-256 file and
@@ -49,7 +50,7 @@ first launch of Runout Bar moves your config, history and settings to the new na
 ### Download by hand
 
 1. Download `Runout-Bar-<version>-arm64.zip` from the
-   [latest release](https://github.com/RobinVivant/runout-bar/releases/latest) and unzip it.
+   [latest release](https://github.com/RobinVivant/RunoutBar/releases/latest) and unzip it.
 2. Move `Runout Bar.app` to `/Applications` or `~/Applications`.
 3. Open it. macOS blocks the first launch of a copy downloaded with a browser, because the build
    is not notarized by Apple: choose **Done**, open **System Settings > Privacy & Security**,
@@ -71,8 +72,8 @@ With a Swift 6 toolchain (Xcode or the Command Line Tools), this builds `Runout 
 it to `~/Applications` and opens it. A build made on your own Mac opens without the block.
 
 ```bash
-git clone https://github.com/RobinVivant/runout-bar.git
-cd runout-bar
+git clone https://github.com/RobinVivant/RunoutBar.git
+cd RunoutBar
 scripts/install.sh
 ```
 
@@ -90,37 +91,44 @@ swift run RunoutBar --demo
 
 - **Menu bar** <img src="docs/screenshots/menubar.png" height="20" alt="Grouped level bars with a pool rail and earliest short lane in the menu bar">:
   one level bar per account grouped by source (with a pool rail under multi-account TeamClaude bars),
-  or a single bar per capacity lane in **Per lane (compact)** mode. Bars turn orange at 90%, red at
-  the account's limit (`98%` for pooled Claude accounts, `100%` for direct Codex and Google AI
-  CLIs), and grey when stale. A dot marks the account that TeamClaude routes new Claude requests to,
-  and a warning triangle means an active source failed or a sign-in lapsed. Beside the bars,
-  **Menu bar run-out** shows the earliest active lane projected to run short (such as `G Wed 09:33`)
-  or a green `✓` when every active lane lasts past the work week (`Earliest active lane`, `Claude
-  pool only`, or `Off` in settings). Right click for Refresh, Open Dashboard and Quit.
+  or a single bar per capacity lane in **Per lane (compact)** mode. Bars turn orange at 90% or while
+  serving on paid extra usage, red at the account's limit (`98%` by default for pooled Claude
+  accounts, honoring per-account/per-window switch thresholds, and `100%` for direct Codex and
+  Google AI CLIs), and grey when stale. A dot marks the account that TeamClaude routes new Claude
+  requests to, and a warning triangle means an active source failed or a sign-in lapsed. Beside the
+  bars, **Menu bar run-out** shows active extra-usage spend (`Cl $18` / `Cl paid`) when billing, the
+  earliest active lane projected to run short (such as `G Wed 09:33`), or a green `✓` when every
+  active lane lasts past the work week (`Earliest active lane`, `Claude pool only`, or `Off` in
+  settings). Right click for Refresh, Open Dashboard and Quit.
 - **Usage tab**: active sessions across TeamClaude and Google AI, the next real limit wall (keeping
   routine TeamClaude rotations separate from hard walls), and the **Work-week runway** card
   comparing every capacity lane (`Claude` pool, `Codex`, `Gemini`, `Claude and GPT`) against Friday
   19:00 with weekly headroom and pace ratio (`0.6×`, `1.2×`). Click any lane row for its pace,
-  budget and account breakdown. Below sit banked resets, a **Weekly pace** chart (`All | Claude |
-  Direct`) where pooled handoffs stay calm while real walls highlight in amber, and account rows
-  grouped by source (`Anthropic · TeamClaude Pool`, `OpenAI · Codex`, `Google AI · Antigravity`).
-  Click any row for its window timelines, work-week runway, banked resets, models and details.
+  budget, paid-fallback status and account breakdown. Below sit banked resets, a **Weekly pace**
+  chart (`All | Claude | Direct`) where pooled handoffs stay calm while real walls highlight in
+  amber, and account rows grouped by source (`Anthropic · TeamClaude Pool`, `OpenAI · Codex`,
+  `Google AI · Antigravity`), with pills for extra usage (`credits`, `credits off`, `billing`,
+  `cap hit`, `out of credits`) and prepaid API-key credits (`API key`). Click any row for its window timelines,
+  work-week runway, extra-usage controls, banked resets, models and details.
 - **Activity tab**: weekly usage over 6 hours, 24 hours or 7 days (`All | Claude | Direct`), burn
-  totals (`+X% in 24 h`) on every account card, and TeamClaude proxy token breakdown.
+  totals (`+X% in 24 h`) and extra-usage spend on every account card, and TeamClaude proxy token
+  breakdown.
 - **Pointer**: point at a chart for the reading at that time, and at a figure for what it is made
   of. Whatever lights up under the pointer acts on a click: a line in the pace chart, a stat tile,
   a legend entry or an activity card opens its account or tab, and the footer opens the Sources tab.
 - **Sources tab**: TeamClaude proxy status, updates, Claude routing (`teamclaude switch`), usage
-  check interval (`teamclaude probe`), ~30-day Claude OAuth sign-ins and proxy health, followed by
-  **Direct CLIs** (`OpenAI Codex` and `Google AI`) with their polling cadences and sign-ins.
+  check interval (`teamclaude probe`), extra-usage & credits overview, ~30-day Claude OAuth
+  sign-ins and proxy health, followed by **Direct CLIs** (`OpenAI Codex` and `Google AI`) with
+  their polling cadences and sign-ins.
 - **Sign-ins**: a banner with a **Reconnect** (or **Sign In**) button from 5 days before a Claude
   account's sign-in ends, and when a provider refuses a Claude, Codex or Google AI sign-in. The
   account's row and detail view say how long it has left.
 - **Notifications**: an account passes 90%, reaches its limit or comes back; every Claude account
-  is full; a sign-in is 5 days or 24 hours from its end, has expired or was refused; the proxy
-  stops responding (two failed reads in a row) or recovers; a new TeamClaude release is out (once
-  per version). Restarts started from the app do not notify. Click a sign-in notification to
-  open that sign-in in the popover.
+  is full (naming any armed paid extra-usage fallback); an account starts or stops billing extra
+  usage, reaches its spend cap, or runs out of credits; a sign-in is 5 days or 24 hours from its end, has expired or was
+  refused; the proxy stops responding (two failed reads in a row) or recovers; a new TeamClaude
+  release is out (once per version). Restarts started from the app do not notify. Click a sign-in
+  notification to open that sign-in in the popover.
 
 Pace uses the proxy's own forecast when it has one, then the rate measured over the last
 30 minutes, then the average since the window began.
@@ -131,6 +139,15 @@ Pace uses the proxy's own forecast when it has one, then the rate measured over 
   for the pooled Claude accounts, `100%` for direct Codex and Google AI buckets) over work hours
   only, using recency-weighted pace over the last two workdays so mid-week switches between models
   show promptly. See [docs/pool-run-out.md](docs/pool-run-out.md).
+- **Extra usage & API credits**: when a Claude subscription has Anthropic extra usage (overage or
+  an org credit pool) enabled, Runout Bar surfaces whether TeamClaude is allowed to fall back to it,
+  whether it is actively billing, and month-to-date spend against any local `maxSpend` or seat cap
+  (plus `out of credits` or `billing error` when an org credit pool runs empty, since Anthropic's
+  usage endpoint exposes per-seat spend and limit rather than a shared org balance).
+  On a local proxy, the account's **Extra usage** card lets you toggle `allowExtraUsage`, set or
+  clear a monthly `maxSpend` cap, and reload TeamClaude live after confirming. Anthropic API-key
+  accounts (`type: "apikey"`) are kept separate from the subscription runway and show their
+  `accounts[].credit` balance and cycle renewal.
 - **Banked resets**: a banked reset clears an account's limits before their own reset. The app
   lists them for Claude and Codex accounts and spends one when you confirm; a spend cannot be
   undone. Its calls to Anthropic go through one queue that waits out rate limits and shows the
@@ -222,11 +239,13 @@ notifications, and Open at Login.
 - The npm registry, for the latest release of the installed proxy package (`teamrouter` or
   `@karpeleslab/teamclaude`). This is the app's only network call of its own.
 - The running proxy's control routes (`GET /teamclaude/resets`, `POST /teamclaude/resets/read`,
-  `POST /teamclaude/resets/redeem`, and `POST /teamclaude/reload` after a Codex login in the
-  proxy; or `/teamrouter/...`), using `~/.config/runout-bar/proxy-key` (`0600`) or `proxyApiKey`
-  in `config.json`. If a local proxy returns HTTP `401`, clicking **Use Local Key** copies only
-  `proxy.apiKey` from your local TeamRouter/TeamClaude config into `proxy-key` (`0600`). Runout
-  Bar never reads account credentials or imports TeamClaude's `src/` modules.
+  `POST /teamclaude/resets/redeem`, and `POST /teamclaude/reload`; or `/teamrouter/...`), using
+  `~/.config/runout-bar/proxy-key` (`0600`) or `proxyApiKey` in `config.json`. If a local proxy
+  returns HTTP `401`, clicking **Use Local Key** copies only `proxy.apiKey` from your local
+  TeamRouter/TeamClaude config into `proxy-key` (`0600`). When you explicitly save **Extra usage**
+  settings for a local proxy, Runout Bar atomically updates only `allowExtraUsage` and `maxSpend`
+  on that account entry (`0600`) and calls `/reload`. It never logs, caches or transmits OAuth
+  tokens or imports TeamClaude's `src/` modules.
 - `~/Library/Application Support/RunoutBar/history.json`: 8 days of samples for the charts and
   pace.
 - `~/Library/Application Support/RunoutBar/alerts.json`: what was last notified.
