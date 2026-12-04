@@ -7,10 +7,12 @@ shows the bottleneck in the menu bar and on the Usage tab.
 
 Each fungible quota tank is projected as its own lane:
 
-- **Claude (TeamClaude pool)**: combines every Claude account's weekly window. The pool runs out
-  when every Claude account reaches TeamClaude's switch threshold (`98%` by default). A single
-  account reaching `98%` while another Claude account has headroom is a routine rotation, not a
-  hard stop.
+- **Claude (TeamClaude pool)**: combines every Claude subscription account's weekly window (keeping
+  metered `type: "apikey"` entries out of the subscription lane). The pool runs out of included
+  quota when every Claude account reaches its switch threshold (`98%` by default, honoring
+  per-account and per-window overrides). A single account reaching its threshold while another
+  Claude account has headroom is a routine rotation, not a hard stop; if an account has paid extra
+  usage armed, Runout Bar distinguishes paid fallback and live billing from a hard stop.
 - **Direct CLIs (`Codex`, `Gemini`, `Claude and GPT`)**: each independent quota bucket runs on its
   own lane and reaches a hard stop at `100%`.
 

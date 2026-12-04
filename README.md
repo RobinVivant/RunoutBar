@@ -11,12 +11,13 @@
 Runout Bar is a macOS menu bar app that shows Claude subscription usage from a local
 [TeamClaude](https://github.com/KarpelesLab/teamclaude) proxy alongside direct Codex rate limits and
 Google AI subscription quotas as grouped level bars, with work-week runway per capacity lane, a pace
-dashboard, Claude routing controls, banked resets and one-click TeamClaude updates.
+dashboard, Claude routing and extra-usage spend controls, API-key prepaid credits, banked resets and
+one-click TeamClaude updates.
 
 <p align="center">
   <img src="docs/screenshots/usage-dark.png" width="32%" align="top" alt="Usage tab: sessions, next limit wall, work-week runway across lanes, weekly pace chart and grouped account rows">
-  <img src="docs/screenshots/detail-dark.png" width="32%" align="top" alt="Account view: weekly timelines with forecasts, banked resets and session details">
-  <img src="docs/screenshots/sources-dark.png" width="32%" align="top" alt="Sources tab: TeamClaude pooling proxy, Claude routing, updates, sign-ins and Direct CLIs">
+  <img src="docs/screenshots/detail-dark.png" width="32%" align="top" alt="Account view: 5-hour and weekly timelines, extra-usage spend and cap controls, banked resets and session details">
+  <img src="docs/screenshots/sources-dark.png" width="32%" align="top" alt="Sources tab: TeamClaude pooling proxy, Claude routing, extra-usage overview, updates, sign-ins and Direct CLIs">
 </p>
 
 The screenshots show the made-up accounts of [demo mode](#try-it-without-an-account).
@@ -90,13 +91,15 @@ swift run RunoutBar --demo
 
 - **Menu bar** <img src="docs/screenshots/menubar.png" height="20" alt="Grouped level bars with a pool rail and earliest short lane in the menu bar">:
   one level bar per account grouped by source (with a pool rail under multi-account TeamClaude bars),
-  or a single bar per capacity lane in **Per lane (compact)** mode. Bars turn orange at 90%, red at
-  the account's limit (`98%` for pooled Claude accounts, `100%` for direct Codex and Google AI
-  CLIs), and grey when stale. A dot marks the account that TeamClaude routes new Claude requests to,
-  and a warning triangle means an active source failed or a sign-in lapsed. Beside the bars,
-  **Menu bar run-out** shows the earliest active lane projected to run short (such as `G Wed 09:33`)
-  or a green `✓` when every active lane lasts past the work week (`Earliest active lane`, `Claude
-  pool only`, or `Off` in settings). Right click for Refresh, Open Dashboard and Quit.
+  or a single bar per capacity lane in **Per lane (compact)** mode. Bars turn orange at 90% or while
+  serving on paid extra usage, red at the account's limit (`98%` by default for pooled Claude
+  accounts, honoring per-account/per-window switch thresholds, and `100%` for direct Codex and
+  Google AI CLIs), and grey when stale. A dot marks the account that TeamClaude routes new Claude
+  requests to, and a warning triangle means an active source failed or a sign-in lapsed. Beside the
+  bars, **Menu bar run-out** shows active extra-usage spend (`Cl $18` / `Cl paid`) when billing, the
+  earliest active lane projected to run short (such as `G Wed 09:33`), or a green `✓` when every
+  active lane lasts past the work week (`Earliest active lane`, `Claude pool only`, or `Off` in
+  settings). Right click for Refresh, Open Dashboard and Quit.
 - **Usage tab**: active sessions across TeamClaude and Google AI, the next real limit wall (keeping
   routine TeamClaude rotations separate from hard walls), and the **Work-week runway** card
   comparing every capacity lane (`Claude` pool, `Codex`, `Gemini`, `Claude and GPT`) against Friday
