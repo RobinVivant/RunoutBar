@@ -192,8 +192,9 @@ public enum TeamClaudeStatus {
         }
         let fallbackTier = account["fallbackTier"]?.string
         let spendCappedByProxy = account["unavailable"]?.string == "spend-capped"
+        let billingUnavailable = account["unavailable"]?.string == "billing"
         guard hasSpendObject || allowed || preferred || active || maxSpend != nil || fallbackTier != nil
-            || spendCappedByProxy else {
+            || spendCappedByProxy || billingUnavailable else {
             return nil
         }
         return ExtraUsage(
@@ -209,7 +210,8 @@ public enum TeamClaudeStatus {
             active: active,
             maxSpend: maxSpend,
             fallbackTier: fallbackTier,
-            spendCappedByProxy: spendCappedByProxy
+            spendCappedByProxy: spendCappedByProxy,
+            billingUnavailable: billingUnavailable
         )
     }
 

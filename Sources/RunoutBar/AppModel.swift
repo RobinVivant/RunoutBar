@@ -648,6 +648,11 @@ final class AppModel {
         isLive(account) && account.isSpendCapped
     }
 
+    /// Whether `account` is currently confirmed out of extra-usage credits or paused on a billing error.
+    func isLiveOutOfCredits(_ account: AccountSnapshot) -> Bool {
+        isLive(account) && account.isOutOfCredits
+    }
+
     /// Whether `account` is currently confirmed ready to serve paid extra-usage fallback.
     func isLivePaidFallback(_ account: AccountSnapshot) -> Bool {
         isLive(account) && account.hasPaidFallback
@@ -693,6 +698,10 @@ final class AppModel {
                 switch xu.state {
                 case .billing: lines.append("Extra usage: billing now\(spend)")
                 case .spendCapped: lines.append("Extra usage: spend cap reached\(spend)")
+                case .outOfCredits:
+                    let label = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
+                        ? "billing error" : "out of credits"
+                    lines.append("Extra usage: \(label)\(spend)")
                 case .armed: lines.append("Extra usage: fallback ready\(spend)")
                 case .availableNotArmed:
                     lines.append("Extra usage: credits available upstream (not enabled in TeamClaude)")

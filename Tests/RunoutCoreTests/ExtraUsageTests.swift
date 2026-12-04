@@ -528,4 +528,130 @@ private func at(_ text: String) -> Date {
         #expect(parsed["allowExtraUsage"]?.bool == true)
         #expect(parsed["maxSpend"]?.double == 10_000)
     }
+
+    @Test func perWindowThresholdsDriveTierFreeAgainAtHeadlineResetLaneAndAlerts() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reset5h = now.addingTimeInterval(3_600)
+        let reset7d = now.addingTimeInterval(3 * 86_400)
+        let json = """
+        {
+          "server": { "version": "1.1.31", "port": 3456 },
+          "switchThreshold": 0.98,
+          "accounts": [{
+            "name": "a@example.com", "type": "oauth", "provider": "anthropic", "status": "active",
+            "switchThreshold": { "unified5h": 0.85, "unified7d": 0.98 },
+            "quota": {
+              "unified5h": 0.88, "unified5hReset": \(Int(reset5h.timeIntervalSince1970 * 1000)),
+              "unified5hSeenAt": \(Int(now.timeIntervalSince1970 * 1000)),
+              "unified7d": 0.90, "unified7dReset": \(Int(reset7d.timeIntervalSince1970 * 1000)),
+              "unified7dSeenAt": \(Int(now.timeIntervalSince1970 * 1000))
+            }
+          }]
+        }
+        """
+        let (accounts, proxy) = try TeamClaudeStatus.parse(Data(json.utf8), config: AppConfig())
+        let acct = try #require(accounts.first)
+        #expect(acct.switchThreshold == nil)
+        #expect(acct.windowThresholds["5h"] == 85)
+        let scalarLimit = acct.effectiveThreshold(proxyThreshold: proxy.threshold)
+        #expect(scalarLimit == 98)
+
+        // 5h is 88% >= 85% override -> account is .full and blocked until reset5h even though 7d (90%) < 98%.
+        #expect(acct.tier(at: now, full: scalarLimit) == .full)
+        #expect(acct.freeAgainAt(full: scalarLimit) == reset5h)
+        #expect(acct.headlineReset(full: scalarLimit) == reset5h)
+
+        let lanes = CapacityLane.build(accounts: accounts, proxyThreshold: proxy.threshold, label: \.id)
+        #expect(lanes.count == 1)
+        #expect(lanes[0].openAccountsCount(at: now) == 0)
+        #expect(lanes[0].weeklyLeft(at: now) == 10)
+
+        let summary = PoolSummary.make(accounts: accounts, history: History(), now: now, threshold: proxy.threshold)
+        #expect(summary.exhausted)
+        #expect(summary.freeAgainAt == reset5h)
+
+        // Alerts see the transition into .full when 5h crosses its 85% override.
+        var okAcct = acct
+        okAcct.windows[0].used = 70
+        okAcct.windows[1].used = 70
+        let (state1, _) = Alerts.evaluate(
+            accounts: [okAcct], proxyUp: true, latestTeamClaude: nil, installedTeamClaude: "1.1.31",
+            previous: nil, now: now, label: { _ in "Personal" }, threshold: proxy.threshold
+        )
+        let t2 = now.addingTimeInterval(60)
+        var fullAcct = acct
+        fullAcct.fetchedAt = t2
+        let (state2, notices) = Alerts.evaluate(
+            accounts: [fullAcct], proxyUp: true, latestTeamClaude: nil, installedTeamClaude: "1.1.31",
+            previous: state1, now: t2, label: { _ in "Personal" }, threshold: proxy.threshold
+        )
+        #expect(state2.tiers["a@example.com"] == .full)
+        #expect(notices.contains { $0.title.contains("Personal") })
+    }
+
+    @Test func outOfCreditsAndBillingErrorSurfaceStateDisableFallbackAndAlert() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // 1. Proxy reports unavailable == "billing" while probe spend.enabled hasn't refreshed yet.
+        let billingErrJSON = """
+        {
+          "server": { "version": "1.1.31", "port": 3456 },
+          "accounts": [{
+            "name": "team@example.com", "type": "oauth", "provider": "anthropic",
+            "status": "active", "unavailable": "billing",
+            "allowExtraUsage": true, "onExtraUsage": false, "maxSpend": 10000,
+            "quota": {
+              "unified7d": 1.0, "unified7dSeenAt": \(Int(now.timeIntervalSince1970 * 1000)),
+              "spend": { "enabled": true, "usedMinor": 50000, "limitMinor": null, "currency": "USD", "exponent": 2 }
+            }
+          }]
+        }
+        """
+        let (billingErrAccounts, _) = try TeamClaudeStatus.parse(Data(billingErrJSON.utf8), config: AppConfig())
+        let errAcct = try #require(billingErrAccounts.first)
+        #expect(errAcct.extraUsageInfo?.billingUnavailable == true)
+        #expect(errAcct.extraUsageInfo?.state == .outOfCredits)
+        #expect(errAcct.isOutOfCredits)
+        #expect(!errAcct.hasPaidFallback)
+
+        // 2. Probe reports disabled_reason == "out_of_credits" on an armed account -> .outOfCredits.
+        let armedEmpty = ExtraUsage(enabled: false, usedMinor: 0, limitMinor: nil,
+                                    disabledReason: "out_of_credits", allowed: true, active: false, maxSpend: 10_000)
+        #expect(armedEmpty.state == .outOfCredits)
+        #expect(!armedEmpty.canServePaidFallback)
+
+        // 3. Unarmed accounts with disabledReason == "out_of_credits" (even with prior spend) stay quietly .off.
+        let unarmedEmpty = ExtraUsage(enabled: false, usedMinor: 0, limitMinor: nil,
+                                      disabledReason: "out_of_credits", allowed: false, active: false)
+        #expect(unarmedEmpty.state == .off)
+        let unarmedPriorSpendEmpty = ExtraUsage(enabled: false, usedMinor: 50_000, limitMinor: nil,
+                                                disabledReason: "out_of_credits", allowed: false, active: false)
+        #expect(unarmedPriorSpendEmpty.state == .off)
+
+        // 4. Alert transition from billing -> out of credits fires out-of-credits notice, NOT duplicate "billing stopped".
+        var billingAcct = AccountSnapshot(id: "team@example.com", provider: .claude)
+        billingAcct.fetchedAt = now
+        billingAcct.windows = [LimitWindow(id: "7d", title: "Weekly", used: 100,
+                                           resetsAt: now.addingTimeInterval(86_400), duration: 7 * 86_400)]
+        billingAcct.extraUsageInfo = ExtraUsage(enabled: true, usedMinor: 50_000, allowed: true, active: true,
+                                                maxSpend: 10_000)
+        let (s1, _) = Alerts.evaluate(
+            accounts: [billingAcct], proxyUp: true, latestTeamClaude: nil, installedTeamClaude: "1.1.31",
+            previous: nil, now: now, label: { _ in "Work" }
+        )
+        let t2 = now.addingTimeInterval(60)
+        var emptyAcct = billingAcct
+        emptyAcct.fetchedAt = t2
+        emptyAcct.unavailable = "quota"
+        emptyAcct.extraUsageInfo = ExtraUsage(enabled: false, usedMinor: 50_000, disabledReason: "out_of_credits",
+                                              allowed: true, active: false, maxSpend: 10_000)
+        let (s2, notices2) = Alerts.evaluate(
+            accounts: [emptyAcct], proxyUp: true, latestTeamClaude: nil, installedTeamClaude: "1.1.31",
+            previous: s1, now: t2, label: { _ in "Work" }
+        )
+        #expect(s2.outOfCreditsAccounts == ["team@example.com"])
+        #expect(notices2.contains { $0.title == "Work — extra usage out of credits" })
+        #expect(!notices2.contains { $0.title == "Work — extra usage billing stopped" })
+        #expect(!notices2.contains { $0.title == "Work — back on included quota" })
+    }
 }

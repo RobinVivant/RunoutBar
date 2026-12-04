@@ -29,6 +29,8 @@ public struct AlertState: Codable, Sendable, Hashable {
     public var billingAccounts: Set<String>?
     /// Claude accounts blocked by an extra-usage spend cap at the last check.
     public var spendCappedAccounts: Set<String>?
+    /// Claude accounts whose extra-usage credits ran empty or hit a billing error at the last check.
+    public var outOfCreditsAccounts: Set<String>?
 
     public init() {}
 }
@@ -95,6 +97,8 @@ public enum Alerts {
             var billing = (state.billingAccounts ?? []).intersection(activeIDs)
             let hadCapBaseline = state.spendCappedAccounts != nil
             var capped = (state.spendCappedAccounts ?? []).intersection(activeIDs)
+            let hadCreditsBaseline = state.outOfCreditsAccounts != nil
+            var outOfCredits = (state.outOfCreditsAccounts ?? []).intersection(activeIDs)
             for account in freshClaude {
                 let name = label(account.id)
                 let spendNote = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
@@ -103,6 +107,8 @@ public enum Alerts {
                 let nowCapped = account.isSpendCapped
                     && (account.extraUsageInfo?.hasSpend == true || account.unavailable == "spend-capped")
                 let wasCapped = capped.contains(account.id)
+                let nowOutOfCredits = account.isOutOfCredits
+                let wasOutOfCredits = outOfCredits.contains(account.id)
                 let stillFull = account.tier(at: now, full: account.effectiveThreshold(proxyThreshold: threshold)) == .full
 
                 if nowBilling {
@@ -113,7 +119,7 @@ public enum Alerts {
                     }
                 } else {
                     billing.remove(account.id)
-                    if !first, hadBillingBaseline, wasBilling, !nowCapped {
+                    if !first, hadBillingBaseline, wasBilling, !nowCapped, !nowOutOfCredits {
                         let title = stillFull ? "\(name) — extra usage billing stopped"
                             : "\(name) — back on included quota"
                         notices.append(Notice(title: title,
@@ -130,9 +136,26 @@ public enum Alerts {
                 } else {
                     capped.remove(account.id)
                 }
+
+                if nowOutOfCredits {
+                    outOfCredits.insert(account.id)
+                    if !first, hadCreditsBaseline, !wasOutOfCredits {
+                        let billingErr = account.extraUsageInfo?.billingUnavailable == true
+                            && account.extraUsageInfo?.disabledReason != "out_of_credits"
+                        let title = billingErr ? "\(name) — extra usage billing error"
+                            : "\(name) — extra usage out of credits"
+                        let body = billingErr
+                            ? "Anthropic returned a billing error\(spendNote); paid fallback is paused."
+                            : "Org or account extra-usage credits are empty\(spendNote); only included quota is served."
+                        notices.append(Notice(title: title, body: body))
+                    }
+                } else {
+                    outOfCredits.remove(account.id)
+                }
             }
             state.billingAccounts = billing
             state.spendCappedAccounts = capped
+            state.outOfCreditsAccounts = outOfCredits
         }
 
         // A sign-in is announced once per stage as it nears its end. A state saved before sign-ins were

@@ -616,6 +616,13 @@ struct AccountRow: View {
             case .spendCapped:
                 Pill(text: "cap hit", color: Palette.amber, symbol: "creditcard.fill")
                     .help("Extra-usage monthly spend cap reached.")
+            case .outOfCredits:
+                let isBillingErr = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
+                Pill(text: isBillingErr ? "billing error" : "out of credits",
+                     color: Palette.red, symbol: "exclamationmark.triangle.fill")
+                    .help(isBillingErr
+                        ? "Anthropic returned a billing error; paid fallback is paused."
+                        : "Org or account extra-usage credits are empty.")
             case .armed:
                 Pill(text: "credits", color: Palette.amber, symbol: "creditcard")
                     .help("Paid extra-usage fallback enabled in TeamClaude. Click to adjust cap.")
@@ -630,7 +637,12 @@ struct AccountRow: View {
 
     private func peakColor(threshold: Double) -> Color {
         if model.isLiveBilling(account) { return Palette.amber }
-        return Palette.level(account.peak, full: threshold)
+        switch account.tier(at: model.now, full: threshold) {
+        case .full: return Palette.red
+        case .high: return Palette.amber
+        case .ok: return Palette.ok
+        case nil: return .secondary
+        }
     }
 
     /// "sign-in 18h" while it counts down, "sign in" once it has stopped.
@@ -673,6 +685,13 @@ struct AccountRow: View {
                 return ["\(account.sessions) active", spend].compactMap { $0 }.joined(separator: " · ")
             }
             return spend.map { "extra usage · \($0)" } ?? "extra usage"
+        }
+        if model.isLiveOutOfCredits(account) {
+            let spend = account.extraUsageInfo?.compactSpendSummary
+            let prefix = account.extraUsageInfo?.billingUnavailable == true
+                && account.extraUsageInfo?.disabledReason != "out_of_credits"
+                ? "billing error" : "out of credits"
+            return spend.map { "\(prefix) · \($0)" } ?? prefix
         }
         if model.isLiveSpendCapped(account) {
             let spend = account.extraUsageInfo?.compactSpendSummary
@@ -773,7 +792,7 @@ struct PaceChart: View {
                   let start = weekly.windowStart, let duration = weekly.duration,
                   let elapsed = weekly.elapsed(at: model.now) else { return nil }
             let identity = model.identity(account.id)
-            let threshold = account.effectiveThreshold(proxyThreshold: model.proxy.threshold)
+            let threshold = account.effectiveThreshold(for: weekly.id, proxyThreshold: model.proxy.threshold)
             // The current reading is appended below; the sample recorded at this instant would duplicate it.
             let samples = model.history.samples(account.id).filter { $0.time >= start && $0.time < model.now }
             var raw = samples.compactMap { sample -> Series.Point? in

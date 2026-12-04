@@ -9,8 +9,8 @@ You need macOS 15 or later and a Swift 6 toolchain (Xcode or the Command Line To
 has no dependencies.
 
 ```bash
-git clone https://github.com/RobinVivant/runout-bar.git
-cd runout-bar
+git clone https://github.com/RobinVivant/RunoutBar.git
+cd RunoutBar
 swift build
 swift test
 ```

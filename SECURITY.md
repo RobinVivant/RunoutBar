@@ -6,7 +6,7 @@ are taken seriously.
 ## Report a vulnerability
 
 Report it privately through
-[GitHub's private vulnerability reporting](https://github.com/RobinVivant/runout-bar/security/advisories/new).
+[GitHub's private vulnerability reporting](https://github.com/RobinVivant/RunoutBar/security/advisories/new).
 Do not open a public issue, and do not paste tokens, `~/.config/teamclaude.json` or an unredacted
 `teamclaude status --json` output anywhere.
 

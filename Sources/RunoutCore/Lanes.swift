@@ -83,7 +83,7 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
         var pairs: [(used: Double, limit: Double)] = []
         for account in accounts {
             guard !account.isStale(at: now), let weekly = account.weekly, let used = weekly.used else { return nil }
-            pairs.append((used, account.effectiveThreshold(proxyThreshold: threshold)))
+            pairs.append((used, account.effectiveThreshold(for: weekly.id, proxyThreshold: threshold)))
         }
         if pairs.allSatisfy({ $0.used >= $0.limit }) { return 0 }
         return pairs.map { max(0, 100 - $0.used) }.reduce(0, +) / Double(pairs.count)

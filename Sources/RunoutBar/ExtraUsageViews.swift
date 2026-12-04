@@ -133,6 +133,10 @@ struct ExtraUsageCard: View {
             return Pill(text: "Billing", color: Palette.red, symbol: "dollarsign.circle.fill")
         case .spendCapped:
             return Pill(text: "Cap reached", color: Palette.amber, symbol: "creditcard.fill")
+        case .outOfCredits:
+            let label = info.billingUnavailable && info.disabledReason != "out_of_credits"
+                ? "Billing error" : "Out of credits"
+            return Pill(text: label, color: Palette.red, symbol: "exclamationmark.triangle.fill")
         case .armed:
             return Pill(text: "Armed", color: Palette.ok, symbol: "checkmark.shield.fill")
         case .availableNotArmed:
@@ -156,15 +160,15 @@ struct ExtraUsageCard: View {
 
     private var headlineColor: Color {
         guard isLive else { return .secondary }
-        if info.active { return Palette.red }
-        if account.isSpendCapped { return Palette.amber }
+        if info.state == .billing || info.state == .outOfCredits { return Palette.red }
+        if info.state == .spendCapped { return Palette.amber }
         if info.hasSpend { return Palette.amber }
         return .primary
     }
 
     private var barColor: Color {
         guard isLive else { return .secondary }
-        if info.active || account.isSpendCapped { return Palette.red }
+        if info.state == .billing || info.state == .spendCapped || info.state == .outOfCredits { return Palette.red }
         if (info.capFraction ?? 0) >= 0.8 { return Palette.amber }
         return Color.accentColor
     }
@@ -176,10 +180,15 @@ struct ExtraUsageCard: View {
                 let reason = model.proxy.up ? "readings are stale" : "TeamClaude is offline"
                 Callout(symbol: "clock", color: .secondary,
                         text: "Live billing status unavailable while \(reason).")
-            } else if info.active {
+            } else if info.state == .billing {
                 Callout(symbol: "dollarsign.circle.fill", color: Palette.red,
                         text: "Serving on paid extra usage now. TeamClaude switches back once any Claude account resets.")
-            } else if account.isSpendCapped {
+            } else if info.state == .outOfCredits {
+                let text = info.billingUnavailable && info.disabledReason != "out_of_credits"
+                    ? "Anthropic returned a billing error; paid fallback is paused until credits are restored."
+                    : "Org or account extra-usage credits are empty. Top up org credits in Claude to resume paid fallback."
+                Callout(symbol: "exclamationmark.triangle.fill", color: Palette.red, text: text)
+            } else if info.state == .spendCapped {
                 Callout(symbol: "hand.raised.fill", color: Palette.amber,
                         text: "Monthly spend cap reached. Only included quota is served until the month resets.")
             } else if info.state == .armed {

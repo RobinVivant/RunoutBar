@@ -19,6 +19,8 @@ public struct ExtraUsage: Sendable, Hashable {
         case billing
         /// Enabled upstream, but blocked by a spend cap (local `maxSpend` or upstream seat limit).
         case spendCapped
+        /// Org or account credit balance is empty (`out_of_credits`) or Anthropic returned a billing error.
+        case outOfCredits
         /// Enabled upstream and allowed in TeamClaude; ready to take fallback once included quota hits 100%.
         case armed
         /// Enabled upstream (credits available), but TeamClaude has not opted this account in (`allowExtraUsage: false`).
@@ -49,12 +51,14 @@ public struct ExtraUsage: Sendable, Hashable {
     public var fallbackTier: String?
     /// True when TeamClaude reports `unavailable == "spend-capped"` on this account.
     public var spendCappedByProxy: Bool
+    /// True when TeamClaude reports `unavailable == "billing"` on this account (HTTP 400 billing error).
+    public var billingUnavailable: Bool
 
     public init(enabled: Bool = false, usedMinor: Double? = nil, limitMinor: Double? = nil,
                 currency: String? = "USD", exponent: Int = 2, userDisabled: Bool = false,
                 disabledReason: String? = nil, allowed: Bool = false, preferred: Bool = false,
                 active: Bool = false, maxSpend: Double? = nil, fallbackTier: String? = nil,
-                spendCappedByProxy: Bool = false) {
+                spendCappedByProxy: Bool = false, billingUnavailable: Bool = false) {
         self.enabled = enabled
         self.usedMinor = usedMinor
         self.limitMinor = limitMinor
@@ -68,6 +72,7 @@ public struct ExtraUsage: Sendable, Hashable {
         self.maxSpend = maxSpend
         self.fallbackTier = fallbackTier
         self.spendCappedByProxy = spendCappedByProxy
+        self.billingUnavailable = billingUnavailable
     }
 
     public var hasValidExponent: Bool { (0...6).contains(exponent) }
@@ -106,7 +111,10 @@ public struct ExtraUsage: Sendable, Hashable {
 
     public var isSpendCapped: Bool { spendCappedByProxy || isLocalCapReached || isUpstreamCapReached }
 
-    public var canServePaidFallback: Bool { enabled && allowed && !isSpendCapped }
+    /// True when Anthropic reports org/account credits are empty or TeamClaude paused the account on a billing error.
+    public var isOutOfCredits: Bool { billingUnavailable || disabledReason == "out_of_credits" }
+
+    public var canServePaidFallback: Bool { enabled && allowed && !isSpendCapped && !isOutOfCredits }
 
     /// Share of the effective spend cap used, 0 to 1, or nil when uncapped.
     public var capFraction: Double? {
@@ -117,7 +125,9 @@ public struct ExtraUsage: Sendable, Hashable {
     }
 
     public var state: State {
-        if active { return .billing }
+        if active && !isOutOfCredits { return .billing }
+        if spendCappedByProxy { return .spendCapped }
+        if isOutOfCredits && (allowed || billingUnavailable) { return .outOfCredits }
         if isSpendCapped { return .spendCapped }
         if enabled && allowed { return .armed }
         if enabled { return .availableNotArmed }
@@ -431,10 +441,13 @@ public struct AccountSnapshot: Identifiable, Sendable, Hashable {
     }
 
     /// True while TeamClaude is actively routing requests onto paid extra usage on this account.
-    public var isBillingExtraUsage: Bool { extraUsageInfo?.active == true }
+    public var isBillingExtraUsage: Bool { extraUsageInfo?.state == .billing }
 
     /// True when the account is blocked by a spend cap (local `maxSpend` or upstream seat cap).
-    public var isSpendCapped: Bool { unavailable == "spend-capped" || extraUsageInfo?.isSpendCapped == true }
+    public var isSpendCapped: Bool { unavailable == "spend-capped" || extraUsageInfo?.state == .spendCapped }
+
+    /// True when extra usage ran out of org/account credits or hit an upstream billing error.
+    public var isOutOfCredits: Bool { extraUsageInfo?.state == .outOfCredits }
 
     /// True when this account is armed and eligible to take paid extra-usage fallback once included quota is spent.
     public var hasPaidFallback: Bool {

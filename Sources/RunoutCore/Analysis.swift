@@ -51,14 +51,14 @@ extension AccountSnapshot {
     public var peak: Double? { peakWindow?.used }
 
     public func tier(at now: Date, full: Double = Levels.full) -> Tier? {
-        guard isKnown(at: now) || isPartial(at: now), let peak else { return nil }
-        return Levels.tier(peak, full: full)
+        guard isKnown(at: now) || isPartial(at: now) else { return nil }
+        return readings.compactMap { $0.tier(full: windowThresholds[$0.id] ?? full) }.max()
     }
 
     /// The time the account is usable again when it is full: the latest reset
-    /// among its exhausted windows.
+    /// among its exhausted windows, honoring per-window switch thresholds.
     public func freeAgainAt(full: Double = Levels.full) -> Date? {
-        let blocking = readings.filter { ($0.used ?? 0) >= full }
+        let blocking = readings.filter { ($0.used ?? 0) >= (windowThresholds[$0.id] ?? full) }
         guard !blocking.isEmpty, blocking.allSatisfy({ $0.resetsAt != nil }) else { return nil }
         return blocking.compactMap(\.resetsAt).max()
     }

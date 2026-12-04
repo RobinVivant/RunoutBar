@@ -16,7 +16,8 @@ struct SourcesTab: View {
     private var extraUsageAccounts: [AccountSnapshot] {
         model.accounts.filter { account in
             guard account.provider == .claude, !account.isApiKey, let xu = account.extraUsageInfo else { return false }
-            return xu.enabled || xu.allowed || xu.active || xu.hasSpend || xu.maxSpend != nil || xu.isSpendCapped
+            return xu.enabled || xu.allowed || xu.active || xu.hasSpend || xu.maxSpend != nil
+                || xu.state == .spendCapped || xu.state == .outOfCredits
         }
     }
 
@@ -416,15 +417,20 @@ struct SourcesTab: View {
 
     private func extraUsageDetail(_ account: AccountSnapshot, _ xu: ExtraUsage) -> String {
         let live = model.isLive(account)
-        if live, xu.active {
-            return xu.compactSpendSummary.map { "Billing now · \($0)" } ?? "Billing now"
-        }
-        if live, account.isSpendCapped {
-            return xu.compactSpendSummary.map { "Spend cap reached · \($0)" } ?? "Spend cap reached"
-        }
         if !live {
             let cap = xu.formattedCompactCap.map { " · cap \($0)" } ?? ""
             return xu.allowed ? "Stale reading · fallback enabled\(cap)" : "Stale reading"
+        }
+        if xu.state == .billing {
+            return xu.compactSpendSummary.map { "Billing now · \($0)" } ?? "Billing now"
+        }
+        if xu.state == .outOfCredits {
+            let label = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
+                ? "Billing error" : "Out of credits"
+            return xu.compactSpendSummary.map { "\(label) · \($0)" } ?? label
+        }
+        if xu.state == .spendCapped {
+            return xu.compactSpendSummary.map { "Spend cap reached · \($0)" } ?? "Spend cap reached"
         }
         if xu.state == .armed {
             let zero = Format.money(0, currency: xu.currency, exponent: xu.exponent, compact: true)
@@ -448,6 +454,10 @@ struct SourcesTab: View {
             return Pill(text: "Billing", color: Palette.red, symbol: "dollarsign.circle.fill")
         case .spendCapped:
             return Pill(text: "Cap hit", color: Palette.amber, symbol: "creditcard.fill")
+        case .outOfCredits:
+            let label = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
+                ? "Billing error" : "Out of credits"
+            return Pill(text: label, color: Palette.red, symbol: "exclamationmark.triangle.fill")
         case .armed:
             return Pill(text: "Armed", color: Palette.ok, symbol: "checkmark.shield.fill")
         case .availableNotArmed:

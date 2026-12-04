@@ -11,7 +11,7 @@ struct AccountDetailView: View {
             let identity = model.identity(account.id)
             let stale = account.isStale(at: model.now)
             let live = model.isLive(account)
-            let hoistExtraUsage = live && (account.isBillingExtraUsage || account.isSpendCapped)
+            let hoistExtraUsage = live && (account.isBillingExtraUsage || account.isSpendCapped || account.isOutOfCredits)
             VStack(alignment: .leading, spacing: 10) {
                 Button {
                     model.selectedAccount = nil
@@ -67,6 +67,14 @@ struct AccountDetailView: View {
                         let spent = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
                         Callout(symbol: "dollarsign.circle.fill", color: Palette.red,
                                 text: "Serving on paid extra usage\(spent)")
+                    } else if live, account.isOutOfCredits {
+                        let spent = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
+                        let isBillingErr = account.extraUsageInfo?.billingUnavailable == true
+                            && account.extraUsageInfo?.disabledReason != "out_of_credits"
+                        let text = isBillingErr
+                            ? "Extra-usage billing error\(spent); paid fallback is paused"
+                            : "Extra-usage credits empty\(spent); only included quota is served"
+                        Callout(symbol: "exclamationmark.triangle.fill", color: Palette.red, text: text)
                     } else if live, account.isSpendCapped {
                         let spent = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
                         Callout(symbol: "hand.raised.fill", color: Palette.amber,
@@ -225,8 +233,8 @@ struct AccountDetailView: View {
                 if account.provider == .claude, !shouldShowExtraUsageCard(account), let extra = account.extraUsage {
                     fact("creditcard", "Extra usage", (extra ? "On" : "Off") + (account.spend.map { " · \($0)" } ?? ""))
                 }
-                if account.provider == .claude, let override = account.switchThreshold {
-                    fact("slider.horizontal.3", "Switch at", "\(Int(override.rounded()))%")
+                if account.provider == .claude, let summary = switchThresholdSummary(account) {
+                    fact("slider.horizontal.3", "Switch at", summary)
                 }
                 if let signIn = account.signIn {
                     GridRow {
@@ -287,7 +295,21 @@ struct AccountDetailView: View {
     private func shouldShowExtraUsageCard(_ account: AccountSnapshot) -> Bool {
         guard account.provider == .claude, !account.isApiKey, let info = account.extraUsageInfo else { return false }
         return info.enabled || info.allowed || info.active || info.hasSpend
-            || info.disabledReason != nil || info.maxSpend != nil || info.isSpendCapped
+            || info.disabledReason != nil || info.maxSpend != nil || info.isSpendCapped || info.isOutOfCredits
+    }
+
+    private func switchThresholdSummary(_ account: AccountSnapshot) -> String? {
+        let base = account.switchThreshold.map { "\(Int($0.rounded()))%" }
+        let perWindow = account.windowThresholds.sorted { $0.key < $1.key }.map { key, value -> String in
+            let label = key.hasPrefix("7d.") ? key.dropFirst(3).capitalized : key
+            return "\(label) \(Int(value.rounded()))%"
+        }
+        if let base, !perWindow.isEmpty {
+            return "\(base) (\(perWindow.joined(separator: ", ")))"
+        }
+        if let base { return base }
+        if !perWindow.isEmpty { return perWindow.joined(separator: ", ") }
+        return nil
     }
 
     private func fact(_ symbol: String, _ title: String, _ value: String, help: String = "") -> some View {

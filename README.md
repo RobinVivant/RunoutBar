@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/RobinVivant/runout-bar/actions/workflows/ci.yml"><img src="https://github.com/RobinVivant/runout-bar/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/RobinVivant/RunoutBar/actions/workflows/ci.yml"><img src="https://github.com/RobinVivant/RunoutBar/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/macOS-15%2B-black?logo=apple" alt="macOS 15 or later">
 </p>
@@ -31,7 +31,7 @@ disable TeamClaude when only tracking Codex or Google AI. The Codex and
 [Antigravity](https://antigravity.google) (`agy`) CLIs are optional.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RobinVivant/runout-bar/main/scripts/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RobinVivant/RunoutBar/main/scripts/get.sh | bash
 ```
 
 The [script](scripts/get.sh) downloads the latest release, checks it against its SHA-256 file and
@@ -49,7 +49,7 @@ first launch of Runout Bar moves your config, history and settings to the new na
 ### Download by hand
 
 1. Download `Runout-Bar-<version>-arm64.zip` from the
-   [latest release](https://github.com/RobinVivant/runout-bar/releases/latest) and unzip it.
+   [latest release](https://github.com/RobinVivant/RunoutBar/releases/latest) and unzip it.
 2. Move `Runout Bar.app` to `/Applications` or `~/Applications`.
 3. Open it. macOS blocks the first launch of a copy downloaded with a browser, because the build
    is not notarized by Apple: choose **Done**, open **System Settings > Privacy & Security**,
@@ -71,8 +71,8 @@ With a Swift 6 toolchain (Xcode or the Command Line Tools), this builds `Runout 
 it to `~/Applications` and opens it. A build made on your own Mac opens without the block.
 
 ```bash
-git clone https://github.com/RobinVivant/runout-bar.git
-cd runout-bar
+git clone https://github.com/RobinVivant/RunoutBar.git
+cd RunoutBar
 scripts/install.sh
 ```
 
@@ -105,7 +105,7 @@ swift run RunoutBar --demo
   chart (`All | Claude | Direct`) where pooled handoffs stay calm while real walls highlight in
   amber, and account rows grouped by source (`Anthropic · TeamClaude Pool`, `OpenAI · Codex`,
   `Google AI · Antigravity`), with pills for extra usage (`credits`, `credits off`, `billing`,
-  `cap hit`) and prepaid API-key credits (`API key`). Click any row for its window timelines,
+  `cap hit`, `out of credits`) and prepaid API-key credits (`API key`). Click any row for its window timelines,
   work-week runway, extra-usage controls, banked resets, models and details.
 - **Activity tab**: weekly usage over 6 hours, 24 hours or 7 days (`All | Claude | Direct`), burn
   totals (`+X% in 24 h`) and extra-usage spend on every account card, and TeamClaude proxy token
@@ -122,7 +122,7 @@ swift run RunoutBar --demo
   account's row and detail view say how long it has left.
 - **Notifications**: an account passes 90%, reaches its limit or comes back; every Claude account
   is full (naming any armed paid extra-usage fallback); an account starts or stops billing extra
-  usage or reaches its spend cap; a sign-in is 5 days or 24 hours from its end, has expired or was
+  usage, reaches its spend cap, or runs out of credits; a sign-in is 5 days or 24 hours from its end, has expired or was
   refused; the proxy stops responding (two failed reads in a row) or recovers; a new TeamClaude
   release is out (once per version). Restarts started from the app do not notify. Click a sign-in
   notification to open that sign-in in the popover.
@@ -138,7 +138,9 @@ Pace uses the proxy's own forecast when it has one, then the rate measured over 
   show promptly. See [docs/pool-run-out.md](docs/pool-run-out.md).
 - **Extra usage & API credits**: when a Claude subscription has Anthropic extra usage (overage or
   an org credit pool) enabled, Runout Bar surfaces whether TeamClaude is allowed to fall back to it,
-  whether it is actively billing, and month-to-date spend against any local `maxSpend` or seat cap.
+  whether it is actively billing, and month-to-date spend against any local `maxSpend` or seat cap
+  (plus `out of credits` or `billing error` when an org credit pool runs empty, since Anthropic's
+  usage endpoint exposes per-seat spend and limit rather than a shared org balance).
   On a local proxy, the account's **Extra usage** card lets you toggle `allowExtraUsage`, set or
   clear a monthly `maxSpend` cap, and reload TeamClaude live after confirming. Anthropic API-key
   accounts (`type: "apikey"`) are kept separate from the subscription runway and show their
