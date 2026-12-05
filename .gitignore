@@ -4,3 +4,6 @@ build/
 *.xcodeproj/
 xcuserdata/
 .DS_Store
+iOS/Config/Signing.local.xcconfig
+iOS/build/
+iOS/*.xcodeproj/

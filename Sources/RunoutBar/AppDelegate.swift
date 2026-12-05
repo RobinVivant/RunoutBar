@@ -62,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, UNU
 
     func applicationWillTerminate(_ notification: Notification) {
         model.saveNow()
+        let server = model.companionServer
+        Task.detached { await server?.stop() }
     }
 
     private func updateStatusItem() {

@@ -1,0 +1,109 @@
+name: RunoutCompanion
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+options:
+  bundleIdPrefix: com.robinvivant
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "27.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+packages:
+  RunoutDomain:
+    path: ../Packages/RunoutDomain
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "1.7.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "Apple Development"
+
+targets:
+  RunoutCompanion:
+    type: application
+    platform: iOS
+    sources:
+      - path: RunoutCompanion/Sources
+      - path: RunoutCompanion/Resources
+        excludes:
+          - "**/*.entitlements"
+          - "**/Info.plist"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.robinvivant.runout-bar
+        PRODUCT_NAME: RunoutCompanion
+        INFOPLIST_FILE: RunoutCompanion/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RunoutCompanion/Resources/RunoutCompanion.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    dependencies:
+      - package: RunoutDomain
+      - target: RunoutWidgets
+        embed: true
+      - target: RunoutNotificationService
+        embed: true
+
+  RunoutWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RunoutWidgets
+        excludes:
+          - "**/*.entitlements"
+          - "**/Info.plist"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.robinvivant.runout-bar.widgets
+        PRODUCT_NAME: RunoutWidgets
+        INFOPLIST_FILE: RunoutWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RunoutWidgets/RunoutWidgets.entitlements
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    dependencies:
+      - package: RunoutDomain
+
+  RunoutNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RunoutNotificationService
+        excludes:
+          - "**/*.entitlements"
+          - "**/Info.plist"
+      - path: Shared/AppGroupStore.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.robinvivant.runout-bar.notification-service
+        PRODUCT_NAME: RunoutNotificationService
+        INFOPLIST_FILE: RunoutNotificationService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RunoutNotificationService/RunoutNotificationService.entitlements
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    dependencies:
+      - package: RunoutDomain
+
+schemes:
+  RunoutCompanion:
+    build:
+      targets:
+        RunoutCompanion: all
+        RunoutWidgets: all
+        RunoutNotificationService: all

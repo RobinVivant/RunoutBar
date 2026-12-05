@@ -7,9 +7,20 @@ let package = Package(
     products: [
         .executable(name: "RunoutBar", targets: ["RunoutBar"]),
     ],
+    dependencies: [
+        .package(path: "Packages/RunoutDomain"),
+    ],
     targets: [
-        .target(name: "RunoutCore"),
-        .executableTarget(name: "RunoutBar", dependencies: ["RunoutCore"]),
+        .target(
+            name: "RunoutCore",
+            dependencies: [
+                .product(name: "RunoutDomain", package: "RunoutDomain"),
+            ]
+        ),
+        .executableTarget(
+            name: "RunoutBar",
+            dependencies: ["RunoutCore"]
+        ),
         .testTarget(
             name: "RunoutCoreTests",
             dependencies: ["RunoutCore"],

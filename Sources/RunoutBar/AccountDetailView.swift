@@ -122,6 +122,8 @@ struct AccountDetailView: View {
 
                 if let resets = account.resets { ResetsCard(account: account, resets: resets) }
 
+                SubscriptionCard(accountID: account.id)
+
                 if let covers = account.covers { modelsCard(covers) }
 
                 if account.provider == .claude || model.googleActiveSessions > 0 || model.googleKnownSessions > 0
