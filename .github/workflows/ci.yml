@@ -60,9 +60,9 @@ jobs:
                   plistlib.load(f)
               print("Validated plist:", path)
           '
-          if grep -rnE --exclude-dir=.git --exclude-dir=build --exclude-dir=.build \
-            "DEVELOPMENT_TEAM\s*[:=]\s*[\"']?[A-Z0-9]{10}|00008110-000C69D63E84801E|diplodocus-inconnu|robin\.vivant@(gmail|icloud)\.com" \
-            Sources Packages Tests iOS scripts README.md .github; then
+          if grep -rnE --exclude-dir=.git --exclude-dir=build --exclude-dir=.build --exclude="Signing.local.xcconfig" \
+            "DEVELOPMENT_TEAM[[:space:]]*[:=][[:space:]]*[\"']?[A-Z0-9]{10}|[0-9A-F]{8}-[0-9A-F]{16}|diplodocus-inconnu|robin\.vivant@(gmail|icloud)\.com" \
+            Sources Packages Tests iOS scripts README.md; then
             echo "Found unredacted team, device, tailnet, or personal identifiers!"
             exit 1
           fi
