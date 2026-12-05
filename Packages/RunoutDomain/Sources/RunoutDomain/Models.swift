@@ -12,9 +12,22 @@ public enum AccountKind: String, Codable, Sendable {
     case apiKey
 }
 
+/// Live and recent top-level Antigravity sessions shared across Google AI quota groups.
+public struct GoogleSessionActivity: Codable, Sendable, Equatable {
+    public var active: Int
+    public var known: Int
+    public var lastUsed: Date?
+
+    public init(active: Int = 0, known: Int = 0, lastUsed: Date? = nil) {
+        self.active = active
+        self.known = known
+        self.lastUsed = lastUsed
+    }
+}
+
 /// Paid overage ("extra usage") state for an Anthropic OAuth subscription in TeamClaude.
-public struct ExtraUsage: Sendable, Hashable {
-    public enum State: Sendable, Equatable {
+public struct ExtraUsage: Codable, Sendable, Hashable {
+    public enum State: String, Codable, Sendable, Equatable {
         /// Actively routing requests on paid extra usage right now.
         case billing
         /// Enabled upstream, but blocked by a spend cap (local `maxSpend` or upstream seat limit).
@@ -73,6 +86,29 @@ public struct ExtraUsage: Sendable, Hashable {
         self.fallbackTier = fallbackTier
         self.spendCappedByProxy = spendCappedByProxy
         self.billingUnavailable = billingUnavailable
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, usedMinor, limitMinor, currency, exponent, userDisabled, disabledReason,
+             allowed, preferred, active, maxSpend, fallbackTier, spendCappedByProxy, billingUnavailable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        usedMinor = try c.decodeIfPresent(Double.self, forKey: .usedMinor)
+        limitMinor = try c.decodeIfPresent(Double.self, forKey: .limitMinor)
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
+        exponent = try c.decodeIfPresent(Int.self, forKey: .exponent) ?? 2
+        userDisabled = try c.decodeIfPresent(Bool.self, forKey: .userDisabled) ?? false
+        disabledReason = try c.decodeIfPresent(String.self, forKey: .disabledReason)
+        allowed = try c.decodeIfPresent(Bool.self, forKey: .allowed) ?? false
+        preferred = try c.decodeIfPresent(Bool.self, forKey: .preferred) ?? false
+        active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+        maxSpend = try c.decodeIfPresent(Double.self, forKey: .maxSpend)
+        fallbackTier = try c.decodeIfPresent(String.self, forKey: .fallbackTier)
+        spendCappedByProxy = try c.decodeIfPresent(Bool.self, forKey: .spendCappedByProxy) ?? false
+        billingUnavailable = try c.decodeIfPresent(Bool.self, forKey: .billingUnavailable) ?? false
     }
 
     public var hasValidExponent: Bool { (0...6).contains(exponent) }
@@ -177,7 +213,7 @@ public struct ExtraUsage: Sendable, Hashable {
 }
 
 /// Prepaid monthly API credit tracked by TeamClaude for an Anthropic API-key account (`accounts[].credit`).
-public struct PrepaidCredit: Sendable, Hashable {
+public struct PrepaidCredit: Codable, Sendable, Hashable {
     public var source: String
     public var isEstimate: Bool
     public var currency: String
@@ -245,7 +281,7 @@ public struct PrepaidCredit: Sendable, Hashable {
 }
 
 /// The proxy's own projection for one window, converted to percent.
-public struct Forecast: Sendable, Hashable {
+public struct Forecast: Codable, Sendable, Hashable {
     /// Percent of the window per hour.
     public var ratePerHour: Double?
     public var reachesThresholdAt: Date?
@@ -259,7 +295,7 @@ public struct Forecast: Sendable, Hashable {
 }
 
 /// One rate-limit window: a 5-hour session, the weekly limit, or a per-model weekly limit.
-public struct LimitWindow: Identifiable, Sendable, Hashable {
+public struct LimitWindow: Identifiable, Codable, Sendable, Hashable {
     /// Stable key, also used in history: "5h", "7d", "7d.fable".
     public var id: String
     public var title: String
@@ -294,7 +330,7 @@ public struct LimitWindow: Identifiable, Sendable, Hashable {
 }
 
 /// Why an account shows no 5-hour window.
-public enum SessionWindowNote: Sendable, Hashable {
+public enum SessionWindowNote: Codable, Sendable, Hashable {
     /// The account is configured or reported as having no 5-hour limit.
     case noLimit
     /// The latest readings no longer carry a 5-hour window; the last one is this old.
@@ -302,7 +338,7 @@ public enum SessionWindowNote: Sendable, Hashable {
 }
 
 /// One banked reset, when the source lists them individually.
-public struct ResetGrant: Identifiable, Sendable, Hashable {
+public struct ResetGrant: Identifiable, Codable, Sendable, Hashable {
     /// Opaque id the source redeems by. Never shown.
     public var id: String
     public var title: String?
@@ -322,7 +358,7 @@ public struct ResetGrant: Identifiable, Sendable, Hashable {
 }
 
 /// Banked resets: grants that clear an account's limits before their own reset.
-public struct ResetCredits: Sendable, Hashable {
+public struct ResetCredits: Codable, Sendable, Hashable {
     /// Banked and not expired.
     public var available: Int
     /// How many the source says can be spent right now; nil when it does not say.
@@ -345,11 +381,25 @@ public struct ResetCredits: Sendable, Hashable {
         self.grants = grants
     }
 
+    enum CodingKeys: String, CodingKey {
+        case available, usableNow, fableOnly, nextExpiry, seenAt, grants
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = try c.decode(Int.self, forKey: .available)
+        usableNow = try c.decodeIfPresent(Int.self, forKey: .usableNow)
+        fableOnly = try c.decodeIfPresent(Int.self, forKey: .fableOnly) ?? 0
+        nextExpiry = try c.decodeIfPresent(Date.self, forKey: .nextExpiry)
+        seenAt = try c.decodeIfPresent(Date.self, forKey: .seenAt)
+        grants = try c.decodeIfPresent([ResetGrant].self, forKey: .grants)
+    }
+
     /// The reset a manual redeem names: the listed one that expires first. Nil lets the source pick.
     public var nextGrant: ResetGrant? { grants?.first }
 }
 
-public struct TokenTotals: Sendable, Hashable {
+public struct TokenTotals: Codable, Sendable, Hashable {
     public var input: Double
     public var output: Double
     public var cacheRead: Double
@@ -365,7 +415,7 @@ public struct TokenTotals: Sendable, Hashable {
     public var total: Double { input + output + cacheRead + cacheCreation }
 }
 
-public struct AccountSnapshot: Identifiable, Sendable, Hashable {
+public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
     /// TeamClaude account name, "openai" for the Codex login, or "google.<group>" for a Google AI quota group.
     public var id: String
     public var provider: Provider
@@ -415,6 +465,48 @@ public struct AccountSnapshot: Identifiable, Sendable, Hashable {
         self.provider = provider
     }
 
+    enum CodingKeys: String, CodingKey {
+        case id, provider, kind, title, covers, windows, fetchedAt, staleAfter, error, warning,
+             blocked, sessionNote, routing, sessions, knownSessions, unavailable, status,
+             switchThreshold, windowThresholds, extraUsageInfo, extraUsage, spend, credit, resets,
+             recentRequests, totalRequests, lastUsed, tokens, recentModels, plan, signIn
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        provider = try c.decode(Provider.self, forKey: .provider)
+        kind = try c.decodeIfPresent(AccountKind.self, forKey: .kind) ?? .subscription
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        covers = try c.decodeIfPresent(String.self, forKey: .covers)
+        windows = try c.decodeIfPresent([LimitWindow].self, forKey: .windows) ?? []
+        fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt)
+        staleAfter = try c.decodeIfPresent(TimeInterval.self, forKey: .staleAfter) ?? Levels.staleAfter
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        warning = try c.decodeIfPresent(String.self, forKey: .warning)
+        blocked = try c.decodeIfPresent(Bool.self, forKey: .blocked) ?? false
+        sessionNote = try c.decodeIfPresent(SessionWindowNote.self, forKey: .sessionNote)
+        routing = try c.decodeIfPresent(Bool.self, forKey: .routing) ?? false
+        sessions = try c.decodeIfPresent(Int.self, forKey: .sessions) ?? 0
+        knownSessions = try c.decodeIfPresent(Int.self, forKey: .knownSessions) ?? 0
+        unavailable = try c.decodeIfPresent(String.self, forKey: .unavailable)
+        status = try c.decodeIfPresent(String.self, forKey: .status)
+        switchThreshold = try c.decodeIfPresent(Double.self, forKey: .switchThreshold)
+        windowThresholds = try c.decodeIfPresent([String: Double].self, forKey: .windowThresholds) ?? [:]
+        extraUsageInfo = try c.decodeIfPresent(ExtraUsage.self, forKey: .extraUsageInfo)
+        extraUsage = try c.decodeIfPresent(Bool.self, forKey: .extraUsage)
+        spend = try c.decodeIfPresent(String.self, forKey: .spend)
+        credit = try c.decodeIfPresent(PrepaidCredit.self, forKey: .credit)
+        resets = try c.decodeIfPresent(ResetCredits.self, forKey: .resets)
+        recentRequests = try c.decodeIfPresent(Int.self, forKey: .recentRequests) ?? 0
+        totalRequests = try c.decodeIfPresent(Int.self, forKey: .totalRequests) ?? 0
+        lastUsed = try c.decodeIfPresent(Date.self, forKey: .lastUsed)
+        tokens = try c.decodeIfPresent(TokenTotals.self, forKey: .tokens)
+        recentModels = try c.decodeIfPresent([String].self, forKey: .recentModels) ?? []
+        plan = try c.decodeIfPresent(String.self, forKey: .plan)
+        signIn = try c.decodeIfPresent(SignIn.self, forKey: .signIn)
+    }
+
     public static func unavailable(_ id: String, provider: Provider, error: String) -> AccountSnapshot {
         var snapshot = AccountSnapshot(id: id, provider: provider)
         snapshot.error = error
@@ -460,7 +552,7 @@ public struct AccountSnapshot: Identifiable, Sendable, Hashable {
     }
 }
 
-public struct ProxySnapshot: Sendable, Hashable {
+public struct ProxySnapshot: Codable, Sendable, Hashable {
     public var up = false
     public var version: String?
     public var port: Int?
@@ -490,6 +582,41 @@ public struct ProxySnapshot: Sendable, Hashable {
     public var error: String?
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case up, version, port, updateFlag, uptime, pid, probeInterval, activeSessions, knownSessions,
+             currentAccount, threshold, eventLoopLagMs, eventLoopMaxLagMs, stallCount, callbackLastSync,
+             callbackError, signInNeeded, codexSignIns, accountCount, upstreamActive, upstreamQueued,
+             tokens, activeContext, error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        up = try c.decodeIfPresent(Bool.self, forKey: .up) ?? false
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        updateFlag = try c.decodeIfPresent(Bool.self, forKey: .updateFlag) ?? false
+        uptime = try c.decodeIfPresent(TimeInterval.self, forKey: .uptime)
+        pid = try c.decodeIfPresent(Int.self, forKey: .pid)
+        probeInterval = try c.decodeIfPresent(Int.self, forKey: .probeInterval) ?? 0
+        activeSessions = try c.decodeIfPresent(Int.self, forKey: .activeSessions) ?? 0
+        knownSessions = try c.decodeIfPresent(Int.self, forKey: .knownSessions) ?? 0
+        currentAccount = try c.decodeIfPresent(String.self, forKey: .currentAccount)
+        threshold = try c.decodeIfPresent(Double.self, forKey: .threshold) ?? 98
+        eventLoopLagMs = try c.decodeIfPresent(Double.self, forKey: .eventLoopLagMs)
+        eventLoopMaxLagMs = try c.decodeIfPresent(Double.self, forKey: .eventLoopMaxLagMs)
+        stallCount = try c.decodeIfPresent(Int.self, forKey: .stallCount) ?? 0
+        callbackLastSync = try c.decodeIfPresent(Date.self, forKey: .callbackLastSync)
+        callbackError = try c.decodeIfPresent(String.self, forKey: .callbackError)
+        signInNeeded = try c.decodeIfPresent(Int.self, forKey: .signInNeeded) ?? 0
+        codexSignIns = try c.decodeIfPresent([SignIn].self, forKey: .codexSignIns) ?? []
+        accountCount = try c.decodeIfPresent(Int.self, forKey: .accountCount) ?? 0
+        upstreamActive = try c.decodeIfPresent(Int.self, forKey: .upstreamActive) ?? 0
+        upstreamQueued = try c.decodeIfPresent(Int.self, forKey: .upstreamQueued) ?? 0
+        tokens = try c.decodeIfPresent(TokenTotals.self, forKey: .tokens)
+        activeContext = try c.decodeIfPresent(Double.self, forKey: .activeContext)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
 
     public static func down(_ error: String?) -> ProxySnapshot {
         var proxy = ProxySnapshot()

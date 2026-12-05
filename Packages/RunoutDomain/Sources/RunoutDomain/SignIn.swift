@@ -3,9 +3,9 @@ import Foundation
 /// A sign-in that readings and routing depend on: a TeamClaude account's OAuth login, the Codex CLI's
 /// own, or the Antigravity CLI's Google login.
 /// A provider ends a sign-in after a fixed time, and the account then stops answering until someone signs in again.
-public struct SignIn: Identifiable, Sendable, Hashable {
+public struct SignIn: Identifiable, Codable, Sendable, Hashable {
     /// Who keeps the sign-in, which decides how Runout Bar renews it.
-    public enum Holder: String, Sendable, Hashable {
+    public enum Holder: String, Codable, Sendable, Hashable {
         /// A Claude account in TeamClaude.
         case teamclaude
         /// A Codex account in TeamClaude, apart from the Codex CLI's login.
@@ -17,7 +17,7 @@ public struct SignIn: Identifiable, Sendable, Hashable {
     }
 
     /// Why the provider refuses the sign-in.
-    public struct Failure: Sendable, Hashable {
+    public struct Failure: Codable, Sendable, Hashable {
         public var code: String
         public var detail: String
         public var since: Date?
@@ -58,6 +58,19 @@ public struct SignIn: Identifiable, Sendable, Hashable {
         self.expiresAt = expiresAt
         self.failure = failure
         self.manual = manual
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case holder, account, expiresAt, failure, manual
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        holder = try c.decode(Holder.self, forKey: .holder)
+        account = try c.decode(String.self, forKey: .account)
+        expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
+        failure = try c.decodeIfPresent(Failure.self, forKey: .failure)
+        manual = try c.decodeIfPresent(Bool.self, forKey: .manual) ?? false
     }
 
     public var id: String { "\(holder.rawValue):\(account)" }

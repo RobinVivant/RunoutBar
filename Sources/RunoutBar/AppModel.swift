@@ -193,6 +193,23 @@ final class AppModel {
     /// Live and recent Antigravity sessions shared across Google AI quota groups.
     private(set) var googleSessionActivity: GoogleAI.SessionActivity?
 
+    // Companion server, Tailscale, APNs & manual subscriptions
+    var companionSettings = CompanionSettings()
+    var companionToken: String?
+    var apnsConfig: APNsConfig?
+    var companionDevices: [DeviceRegistration] = []
+    var subscriptions: [String: SubscriptionRecord] = [:]
+    var tailscaleStatus = TailscaleStatus()
+    var companionPort: UInt16?
+    var companionRunning = false
+    var companionError: String?
+    var localLANIP: String?
+    var tailscaleConfiguring = false
+    var tailscaleServeSetupURL: String?
+    @ObservationIgnored var tailscaleAutoAttempted = false
+    @ObservationIgnored var companionServer: CompanionServer?
+    @ObservationIgnored let apnsCoordinator = APNsCoordinator()
+
     /// Called whenever the menu bar item should redraw.
     @ObservationIgnored var onChange: (() -> Void)?
 
@@ -217,12 +234,15 @@ final class AppModel {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var lastHistorySave = Date.distantPast
     /// Snapshot rendering reads live data but must not write state or notify.
-    @ObservationIgnored private var readOnly = false
+    @ObservationIgnored private(set) var readOnly = false
 
     static let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("RunoutBar")
     static let historyURL = supportDir.appendingPathComponent("history.json")
     static let alertsURL = supportDir.appendingPathComponent("alerts.json")
+    static let companionSettingsURL = supportDir.appendingPathComponent("companion-settings.json")
+    static let companionDevicesURL = supportDir.appendingPathComponent("companion-devices.json")
+    static let subscriptionsURL = supportDir.appendingPathComponent("subscriptions.json")
 
     /// `--demo`: made-up accounts and usage instead of TeamClaude, Codex and Google AI. Nothing is read
     /// from or written to the real setup, and actions change nothing.
@@ -269,6 +289,11 @@ final class AppModel {
 
     func start() {
         loadPersisted()
+        if !demo {
+            Task { [weak self] in
+                await self?.startCompanionIfEnabled()
+            }
+        }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.checkTeamClaude()
@@ -295,7 +320,7 @@ final class AppModel {
     }
 
     /// In demo mode an action only says so.
-    private func refusedInDemo() -> Bool {
+    func refusedInDemo() -> Bool {
         if demo { flash("Demo data: nothing was changed") }
         return demo
     }
@@ -308,6 +333,12 @@ final class AppModel {
         if let data = try? Data(contentsOf: Self.alertsURL) {
             alertState = try? JSONDecoder().decode(AlertState.self, from: data)
         }
+        companionSettings = CompanionSettingsStore.load(from: Self.companionSettingsURL)
+        companionToken = CompanionTokenStore.load()
+        apnsConfig = APNsConfigStore.load()
+        companionDevices = DeviceStore.load(from: Self.companionDevicesURL)
+        subscriptions = SubscriptionStore.load(from: Self.subscriptionsURL)
+        localLANIP = TailscaleHelper.localLANAddress()
     }
 
     func reloadConfig() {
@@ -424,8 +455,9 @@ final class AppModel {
         saveHistoryIfDue()
         // A setup step that failed and was put right since, by hand or by a later start.
         if case .failed = setupPhase, teamClaudeFound, proxy.up { setupPhase = .idle }
-        evaluateAlerts()
+        let notices = evaluateAlerts()
         onChange?()
+        await syncCompanionAfterRefresh(notices: notices)
     }
 
     private func readInstalledVersion() {
@@ -505,15 +537,19 @@ final class AppModel {
         try? history.save(to: Self.historyURL)
     }
 
-    private func evaluateAlerts() {
-        guard !readOnly else { return }
+    @discardableResult
+    func evaluateAlerts() -> [Notice] {
+        guard !readOnly else { return [] }
         let (state, notices) = Alerts.evaluate(
             accounts: accounts, signIns: signIns, proxyUp: proxy.up,
             // A proxy that is disabled, not installed, or waits for its first account is no outage.
             proxyRestarting: proxyRestarting || config.teamClaudeDisabled || !teamClaudeFound || needsAccount,
             latestTeamClaude: latestTeamClaude,
             installedTeamClaude: installedTeamClaude, previous: alertState, now: now,
-            label: { [unowned self] in identity($0).label }, threshold: proxy.threshold)
+            label: { [unowned self] in identity($0).label }, threshold: proxy.threshold,
+            globalRunOut: globalRunOut,
+            subscriptions: subscriptions,
+            preferences: effectiveAlertPreferences)
         if state != alertState {
             alertState = state
             if let data = try? JSONEncoder().encode(state) {
@@ -522,6 +558,7 @@ final class AppModel {
             }
         }
         if notificationsOn { notifier.post(notices) }
+        return notices
     }
 
     func sendTestNotification() {
@@ -747,7 +784,7 @@ final class AppModel {
 
     // MARK: - Actions
 
-    private func flash(_ message: String) {
+    func flash(_ message: String) {
         actionMessage = message
         Task {
             try? await Task.sleep(for: .seconds(4))
@@ -756,10 +793,17 @@ final class AppModel {
     }
 
     func route(to account: String) async {
-        if refusedInDemo() { return }
+        _ = await performRoute(to: account)
+    }
+
+    func performRoute(to account: String) async -> ActionResponse {
+        if refusedInDemo() { return ActionResponse(ok: false, message: "Demo mode is active") }
         let result = try? await Shell.run(teamclaudePath, ["switch", account], environment: toolEnvironment, timeout: 15)
-        flash(result?.status == 0 ? "Routing new requests to \(identity(account).label)" : "Could not switch account")
+        let ok = result?.status == 0
+        let msg = ok ? "Routing new requests to \(identity(account).label)" : "Could not switch account"
+        flash(msg)
         await refresh()
+        return ActionResponse(ok: ok, message: msg, snapshot: makeCompanionSnapshot())
     }
 
     func setProbe(_ seconds: Int) async {
@@ -788,28 +832,61 @@ final class AppModel {
         resetArmed = nil
         if refusedInDemo() { return }
         guard resetPhase != .applying, let account = accounts.first(where: { $0.provider == .codex }),
-              let resets = account.resets, let path = Codex.locate(configured: config.codex) else { return }
+              let resets = account.resets, Codex.locate(configured: config.codex) != nil else { return }
         // An attempt without a verdict is repeated as it was. Naming the next credit under a new key
         // could spend a second reset when the first request did go through.
         let (credit, key) = resetAttempt ?? (resets.nextGrant?.id, UUID().uuidString)
-        resetAttempt = (credit, key)
+        _ = await performCodexReset(creditID: credit, idempotencyKey: key)
+    }
+
+    func performCodexReset(creditID: String?, idempotencyKey: String) async -> ActionResponse {
+        resetArmed = nil
+        if refusedInDemo() { return ActionResponse(ok: false, message: "Demo mode is active") }
+        guard resetPhase != .applying else {
+            return ActionResponse(ok: false, message: "A reset is already in progress")
+        }
+        guard let account = accounts.first(where: { $0.provider == .codex }),
+              let resets = account.resets,
+              let path = Codex.locate(configured: config.codex) else {
+            return ActionResponse(ok: false, message: "Codex account or binary unavailable")
+        }
+        let credit = creditID ?? resets.nextGrant?.id
+        resetAttempt = (credit, idempotencyKey)
         resetSubject = account.id
         resetPhase = .applying
+        var ok = false
+        var outcomeTag = "declined"
+        var msg = ""
         do {
             let outcome = try await Codex.consumeResetCredit(codex: path, environment: toolEnvironment,
-                                                             creditID: credit, idempotencyKey: key)
+                                                             creditID: credit, idempotencyKey: idempotencyKey)
             resetAttempt = nil
             switch outcome {
-            case .reset: resetPhase = .done("Codex limits were reset. One reset spent.")
-            case .alreadyRedeemed: resetPhase = .done("That reset had already gone through.")
-            case .nothingToReset: resetPhase = .declined("Codex has no limit to reset right now. Nothing was spent.")
-            case .noCredit: resetPhase = .declined("Codex reports no reset to spend. Nothing was spent.")
+            case .reset:
+                ok = true
+                outcomeTag = "spent"
+                msg = "Codex limits were reset. One reset spent."
+                resetPhase = .done(msg)
+            case .alreadyRedeemed:
+                ok = true
+                outcomeTag = "alreadyRedeemed"
+                msg = "That reset had already gone through."
+                resetPhase = .done(msg)
+            case .nothingToReset:
+                msg = "Codex has no limit to reset right now. Nothing was spent."
+                resetPhase = .declined(msg)
+            case .noCredit:
+                msg = "Codex reports no reset to spend. Nothing was spent."
+                resetPhase = .declined(msg)
             }
         } catch {
-            resetPhase = .uncertain("No answer from Codex (\(error.localizedDescription)). The reset may or may not "
-                + "have been spent. Trying again repeats the same request, so it cannot spend a second one.")
+            outcomeTag = "uncertain"
+            msg = "No answer from Codex (\(error.localizedDescription)). The reset may or may not "
+                + "have been spent. Trying again repeats the same request, so it cannot spend a second one."
+            resetPhase = .uncertain(msg)
         }
         await refresh(force: true)
+        return ActionResponse(ok: ok, message: msg, outcome: outcomeTag, snapshot: makeCompanionSnapshot())
     }
 
     var effectiveProxyApiKey: String? {
@@ -1041,58 +1118,118 @@ final class AppModel {
         }
         guard resetPhase != .applying, let target = resetArmed, let grant = target.grant else { return }
         resetArmed = nil
-        resetSubject = target.account
+        Task {
+            _ = await performClaudeReset(account: target.account, grantID: grant)
+        }
+    }
+
+    func performClaudeReset(account: String, grantID: String) async -> ActionResponse {
+        if refusedInDemo() { return ActionResponse(ok: false, message: "Demo mode is active") }
+        guard resetPhase != .applying else {
+            return ActionResponse(ok: false, message: "A reset is already in progress")
+        }
+        resetArmed = nil
+        resetSubject = account
         resetPhase = .applying
-        let lane = Self.lane(target.account, .spend)
+        let lane = Self.lane(account, .spend)
         let dashboard = config.dashboard
         let port = proxy.port
         let apiKey = effectiveProxyApiKey
         let queue = anthropicQueue
         let sent = OSAllocatedUnfairLock(initialState: false)
-        claudeCalls[lane] = Task {
+        var outcomeHolder: ActionResponse?
+        let task = Task {
             var spent = false
+            var ok = false
+            var outcomeTag = "declined"
+            var msg = ""
             do {
-                let verdict = try await queue.run(lane: lane, label: "Spend a reset: \(identity(target.account).label)") {
+                let verdict = try await queue.run(lane: lane, label: "Spend a reset: \(identity(account).label)") {
                     sent.withLock { $0 = true }
                     return try await ClaudeResets.claim(dashboard: dashboard, port: port, apiKey: apiKey,
-                                                        account: target.account, grantID: grant)
+                                                        account: account, grantID: grantID)
                 }
                 proxyAuthRequired = false
                 switch verdict {
                 case .spent(let cleared, let left, let replay):
                     spent = true
+                    ok = true
+                    outcomeTag = replay ? "alreadyRedeemed" : "spent"
                     var text = replay ? "That request had already gone through: one reset was spent."
                         : "Reset spent" + (cleared.isEmpty ? "." : ": cleared \(ClaudeResets.limits(cleared)).")
                     if let left { text += " \(left) left on this grant." }
-                    resetPhase = .done(text + " TeamClaude sees the new limits at its next usage check.")
+                    msg = text + " TeamClaude sees the new limits at its next usage check."
+                    resetPhase = .done(msg)
                 case .declined(let reason):
                     let detail = reason.hasSuffix(".") ? reason : "\(reason)."
-                    resetPhase = .declined("Declined: \(detail) Nothing was spent.")
+                    msg = "Declined: \(detail) Nothing was spent."
+                    resetPhase = .declined(msg)
                 }
             } catch is CancellationError {
                 if sent.withLock({ $0 }) {
-                    resetPhase = .uncertain("Stopped waiting. The request may or may not have gone through; "
-                        + "read again before retrying.")
+                    outcomeTag = "uncertain"
+                    msg = "Stopped waiting. The request may or may not have gone through; read again before retrying."
+                    resetPhase = .uncertain(msg)
                 } else {
-                    resetPhase = .declined("Stopped before anything was sent. Nothing was spent.")
+                    msg = "Stopped before anything was sent. Nothing was spent."
+                    resetPhase = .declined(msg)
                 }
             } catch let failure as ClaudeResets.Failure where failure.authRequired {
                 proxyAuthRequired = true
-                resetPhase = .declined(
-                    "The proxy requires an API key (401). Enter it above, then try again. Nothing was spent.")
+                msg = "The proxy requires an API key (401). Enter it above, then try again. Nothing was spent."
+                resetPhase = .declined(msg)
             } catch let failure as ClaudeResets.Failure where failure.sent {
-                resetPhase = .uncertain("No verdict from the proxy (\(failure.message)). The reset may or may not have "
-                    + "been spent; read again before retrying.")
+                outcomeTag = "uncertain"
+                msg = "No verdict from the proxy (\(failure.message)). The reset may or may not have "
+                    + "been spent; read again before retrying."
+                resetPhase = .uncertain(msg)
             } catch {
                 let raw = error.localizedDescription
                 let detail = raw.hasSuffix(".") ? raw : "\(raw)."
-                resetPhase = .declined("Nothing was sent: \(detail)")
+                msg = "Nothing was sent: \(detail)"
+                resetPhase = .declined(msg)
             }
             claudeCalls[lane] = nil
             // The listing no longer matches after a spend; an unanswered one keeps it.
-            if spent { claudeResets[target.account] = nil }
+            if spent { claudeResets[account] = nil }
             await refresh(force: true)
+            outcomeHolder = ActionResponse(ok: ok, message: msg, outcome: outcomeTag, snapshot: makeCompanionSnapshot())
         }
+        claudeCalls[lane] = task
+        await task.value
+        return outcomeHolder ?? ActionResponse(ok: false, message: "Reset stopped")
+    }
+
+    func fetchClaudeResetsRemote(_ account: String) async -> Result<ClaudeResetStatus, CompanionFailure> {
+        if demo {
+            guard let status = DemoData.resets(now: Date()) else {
+                return .failure(CompanionFailure("No demo resets available"))
+            }
+            claudeResets[account] = status
+            return .success(status)
+        }
+        if let hold = rateLimitedUntil(account, .read), hold > Date() {
+            return .failure(CompanionFailure("Rate-limited until \(Format.time(hold))"))
+        }
+        let task = loadClaudeResets(account)
+        if let task {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await task.value }
+                group.addTask { try? await Task.sleep(for: .seconds(15)) }
+                _ = await group.next()
+                group.cancelAll()
+            }
+        }
+        if let status = claudeResets[account], claudeResetsError[account] == nil {
+            return .success(status)
+        }
+        if let err = claudeResetsError[account]?.message {
+            return .failure(CompanionFailure(err))
+        }
+        if let status = claudeResets[account] {
+            return .success(status)
+        }
+        return .failure(CompanionFailure("Reading Claude resets timed out or was cancelled"))
     }
 
     // MARK: - Sign-ins
@@ -1364,7 +1501,7 @@ final class AppModel {
     }
 
     /// The environment TeamClaude and npm run in: their scripts start with `env node`.
-    private var toolEnvironment: [String: String] { Shell.environment(first: nodeFolders) }
+    var toolEnvironment: [String: String] { Shell.environment(first: nodeFolders) }
 
     /// Set once TeamClaude was on this Mac, or this app started to install it. From then on a missing
     /// TeamClaude was removed by someone, and stays removed until they click Install.
@@ -1625,13 +1762,19 @@ final class AppModel {
     }
 
     func restartProxy() async {
-        if refusedInDemo() { return }
+        _ = await performRestartProxy()
+    }
+
+    func performRestartProxy() async -> ActionResponse {
+        if refusedInDemo() { return ActionResponse(ok: false, message: "Demo mode is active") }
         proxyRestarting = true
         defer { proxyRestarting = false }
+        var kickstartError: String?
         do {
             try await kickstartProxy()
             flash("Proxy restarted")
         } catch {
+            kickstartError = error.localizedDescription
             flash(error.localizedDescription)
         }
         // Let it bind before reading status; a few tries cover a slow start.
@@ -1640,6 +1783,14 @@ final class AppModel {
             await refresh(force: true)
             if proxy.up { break }
         }
+        if let kickstartError {
+            return ActionResponse(ok: false, message: kickstartError, snapshot: makeCompanionSnapshot())
+        }
+        return ActionResponse(
+            ok: proxy.up,
+            message: proxy.up ? "Proxy restarted" : "Restart requested; proxy still starting",
+            snapshot: makeCompanionSnapshot()
+        )
     }
 
     func checkForUpdates(force: Bool) async {

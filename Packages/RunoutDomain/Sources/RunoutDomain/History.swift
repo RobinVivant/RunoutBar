@@ -26,7 +26,7 @@ public struct Sample: Codable, Sendable, Hashable {
 }
 
 /// Usage samples per account, kept for eight days so a full weekly window fits.
-public struct History: Codable, Sendable {
+public struct History: Codable, Sendable, Equatable {
     public var accounts: [String: [Sample]] = [:]
 
     public static let retention: TimeInterval = 8 * 86_400
@@ -95,8 +95,34 @@ public struct History: Codable, Sendable {
 
     public mutating func merge(_ other: History) {
         for (account, list) in other.accounts {
-            accounts[account] = ((accounts[account] ?? []) + list).sorted { $0.time < $1.time }
+            var combined = (accounts[account] ?? []) + list
+            combined.sort { $0.time < $1.time }
+            var deduped: [Sample] = []
+            deduped.reserveCapacity(combined.count)
+            for sample in combined {
+                if let last = deduped.last, abs(last.time.timeIntervalSince(sample.time)) < 0.2 {
+                    deduped[deduped.count - 1] = sample
+                } else {
+                    deduped.append(sample)
+                }
+            }
+            accounts[account] = deduped
         }
+    }
+
+    /// Returns a slice of samples strictly after `since` (inclusive when exact).
+    public func delta(since: Date?) -> [String: [Sample]] {
+        guard let since else { return accounts }
+        var out: [String: [Sample]] = [:]
+        for (account, list) in accounts {
+            let filtered = list.filter { $0.time > since }
+            if !filtered.isEmpty { out[account] = filtered }
+        }
+        return out
+    }
+
+    public var latestSampleTime: Date? {
+        accounts.values.compactMap { $0.last?.time }.max()
     }
 
     public static func load(from url: URL) -> History? {

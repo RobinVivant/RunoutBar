@@ -38,6 +38,7 @@ struct SourcesTab: View {
                 }
             }
             directCLIsCard
+            CompanionCard()
         }
     }
 

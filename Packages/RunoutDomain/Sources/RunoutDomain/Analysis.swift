@@ -137,8 +137,8 @@ public enum PaceModel {
     }
 
     /// Percent per second over roughly the last half hour, within the current window.
-    static func recentRate(samples: [Sample], window: String, value: Double, now: Date,
-                           windowStart: Date? = nil, lookback: TimeInterval = 1800) -> Double? {
+    public static func recentRate(samples: [Sample], window: String, value: Double, now: Date,
+                                  windowStart: Date? = nil, lookback: TimeInterval = 1800) -> Double? {
         var earlier: (Date, Double)?
         var low = value
         for sample in samples.reversed() {
@@ -200,40 +200,43 @@ public struct PoolSummary: Sendable, Hashable {
 
     public static func make(accounts: [AccountSnapshot], history: History, now: Date,
                             threshold: Double = Levels.full) -> PoolSummary {
-        let lanes = CapacityLane.build(accounts: accounts, proxyThreshold: threshold) { $0.title ?? $0.id }
+        var summary = PoolSummary()
+        let lanes = CapacityLane.build(accounts: accounts, proxyThreshold: threshold) { $0.id }
         let claudeLane = lanes.first { $0.provider == .claude }
-        let claude = accounts.filter { $0.provider == .claude && !$0.isApiKey }
-        let left = claudeLane?.weeklyLeft(at: now)
-        let exhausted = !claude.isEmpty && claude.allSatisfy {
-            $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) == .full
-        }
-        let freeAgain = exhausted ? claude.compactMap {
-            $0.freeAgainAt(full: $0.effectiveThreshold(proxyThreshold: threshold))
-        }.min() : nil
-
-        var nextWall: (String, String, Date)?
-        var nextRot: (String, String, Date)?
-        for account in accounts where !account.isStale(at: now) && !account.isApiKey {
-            let isRoutineSwitch = account.provider == .claude
-                && (claudeLane?.hasHeadroom(excluding: account.id, at: now) ?? false)
-            for window in account.windows {
-                let limit = account.effectiveThreshold(for: window.id, proxyThreshold: threshold)
-                guard let pace = PaceModel.pace(for: window, samples: history.samples(account.id), now: now,
-                                                observedAt: account.fetchedAt, threshold: limit),
-                      let at = pace.fullAt else { continue }
-                if isRoutineSwitch {
-                    if nextRot == nil || at < nextRot!.2 { nextRot = (account.id, window.id, at) }
-                } else {
-                    if nextWall == nil || at < nextWall!.2 { nextWall = (account.id, window.id, at) }
+        if let claudeLane {
+            summary.claudeLeft = claudeLane.weeklyLeft(at: now)
+            let claudeFresh = claudeLane.accounts.filter { !$0.isStale(at: now) }
+            if !claudeFresh.isEmpty, claudeFresh.count == claudeLane.accounts.count {
+                let tiers = claudeFresh.compactMap {
+                    $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold))
+                }
+                if tiers.count == claudeFresh.count, tiers.allSatisfy({ $0 == .full }) {
+                    summary.exhausted = true
+                    summary.freeAgainAt = claudeFresh.compactMap {
+                        $0.freeAgainAt(full: $0.effectiveThreshold(proxyThreshold: threshold))
+                    }.min()
                 }
             }
         }
-        return PoolSummary(
-            claudeLeft: left,
-            exhausted: exhausted,
-            freeAgainAt: freeAgain,
-            nextLimit: nextWall.map { (account: $0.0, window: $0.1, at: $0.2) },
-            nextRotation: nextRot.map { (account: $0.0, window: $0.1, at: $0.2) }
-        )
+
+        for lane in lanes {
+            for account in lane.accounts where !account.isStale(at: now) {
+                let isPoolRotation = lane.hasHeadroom(excluding: account.id, at: now)
+                for window in account.windows {
+                    let windowThreshold = account.effectiveThreshold(for: window.id, proxyThreshold: threshold)
+                    guard let pace = PaceModel.pace(for: window, samples: history.samples(account.id), now: now,
+                                                    observedAt: account.fetchedAt, threshold: windowThreshold),
+                          let fullAt = pace.fullAt else { continue }
+                    if isPoolRotation {
+                        if summary.nextRotation.map({ fullAt < $0.at }) ?? true {
+                            summary.nextRotation = (account.id, window.id, fullAt)
+                        }
+                    } else if summary.nextLimit.map({ fullAt < $0.at }) ?? true {
+                        summary.nextLimit = (account.id, window.id, fullAt)
+                    }
+                }
+            }
+        }
+        return summary
     }
 }

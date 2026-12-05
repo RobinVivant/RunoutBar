@@ -6,13 +6,15 @@
   <a href="https://github.com/RobinVivant/RunoutBar/actions/workflows/ci.yml"><img src="https://github.com/RobinVivant/RunoutBar/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/macOS-15%2B-black?logo=apple" alt="macOS 15 or later">
+  <img src="https://img.shields.io/badge/iOS-26%2B-black?logo=apple" alt="iOS 26 or later">
 </p>
 
-Runout Bar is a macOS menu bar app that shows Claude subscription usage from a local
-[TeamClaude](https://github.com/KarpelesLab/teamclaude) proxy alongside direct Codex rate limits and
-Google AI subscription quotas as grouped level bars, with work-week runway per capacity lane, a pace
-dashboard, Claude routing and extra-usage spend controls, API-key prepaid credits, banked resets and
-one-click TeamClaude updates.
+Runout Bar is a macOS menu bar app and Liquid Glass iOS companion that shows Claude subscription
+usage from a local [TeamClaude](https://github.com/KarpelesLab/teamclaude) proxy alongside direct
+Codex rate limits and Google AI subscription quotas as grouped level bars, with work-week runway
+per capacity lane, a pace dashboard, Claude routing and extra-usage spend controls, API-key prepaid
+credits, banked resets, automated Tailscale Serve sync, iOS widgets, Live Activities, and direct
+APNs push alerts.
 
 <p align="center">
   <img src="docs/screenshots/usage-dark.png" width="32%" align="top" alt="Usage tab: sessions, next limit wall, work-week runway across lanes, weekly pace chart and grouped account rows">
@@ -133,6 +135,61 @@ swift run RunoutBar --demo
 Pace uses the proxy's own forecast when it has one, then the rate measured over the last
 30 minutes, then the average since the window began.
 
+## iOS Companion
+
+The native iOS 26+ Liquid Glass companion app (**Runout**) mirrors live readings, pace charts, and
+remote controls from your Mac over an encrypted Tailscale tunnel or local Wi-Fi, with Home/Lock
+Screen widgets, Dynamic Island Live Activities, and push notifications.
+
+<p align="center">
+  <img src="docs/screenshots/ios-usage-dark.png" width="23%" align="top" alt="iOS Usage tab with Liquid Glass runway hero card and per-account level bars">
+  <img src="docs/screenshots/ios-detail-dark.png" width="23%" align="top" alt="iOS Account Detail view with rate-limit windows, remote controls, banked resets, and subscription dates">
+  <img src="docs/screenshots/ios-activity-dark.png" width="23%" align="top" alt="iOS Activity tab with Swift Charts weekly quota history and burn pace runway">
+  <img src="docs/screenshots/ios-alerts-dark.png" width="23%" align="top" alt="iOS Alerts settings showing push status and alert category toggles">
+</p>
+
+The iOS screenshots show the built-in [demo mode](#try-it-without-an-account) (`RUNOUT_DEMO=1`).
+
+- **Tailscale Serve & Local Wi-Fi sync**: turning on **Enable iOS Companion API** in **Sources ->
+  iOS Companion** automatically runs `tailscale serve --bg --https=8445` when Tailscale is online
+  and advertises local Wi-Fi (`_runoutbar._tcp`) when allowed. iOS prefers Tailscale HTTPS and falls
+  back to local Wi-Fi automatically, keeping the live connection open over Server-Sent Events (SSE)
+  and propagating your Mac's `tailscaleURL` in snapshots.
+- **Widgets & Live Activities**: ships Small, Medium, Large, Inline, Circular, and Rectangular
+  widgets with an interactive Refresh intent and shared App Group cache (updated silently on push via
+  `UNNotificationServiceExtension`), plus Dynamic Island / Lock Screen Live Activities when paying
+  extra usage or when work-week runway turns critical.
+- **Remote controls**: switch TeamClaude routing, toggle `allowExtraUsage` / set monthly `maxSpend`
+  caps, restart the TeamClaude proxy, edit manual renewal/cancellation subscription dates, and spend
+  banked Codex or Claude resets gated behind Face ID + confirmation + idempotency keys.
+- **Direct APNs & local expiry alerts**: configure your own Apple Developer APNs `.p8` key on your
+  Mac for direct HTTP/2 push delivery (`low remaining %`, work-week runway, under-utilization
+  nudges, prepaid credit balance, subscription renewals/cancellations, banked reset expiry, sign-in
+  expiry, extra usage, and proxy health, with quiet hours), backed by on-device
+  `UNCalendarNotificationTrigger` reminders for timed expiries when your Mac sleeps.
+
+### Install & pair iOS
+
+1. **Mac side**: in **Runout Bar -> Sources -> iOS Companion**, turn on **Enable iOS Companion API**
+   (Runout Bar configures `tailscale serve` automatically when Tailscale is online; also toggle
+   **Allow local Wi-Fi** if pairing on LAN). Optionally import an APNs `.p8` key from
+   [Apple Developer Keys](https://developer.apple.com/account/resources/authkeys/list) for background
+   push alerts.
+2. **Sideload / Re-sign `.ipa`**: download `Runout-<version>-iOS-unsigned.ipa` from the
+   [latest release](https://github.com/RobinVivant/RunoutBar/releases/latest) (unsigned, with no
+   provisioning profiles or device UDIDs) and sign/install it with AltStore, SideStore, Sideloadly,
+   or Xcode.
+3. **Or build from source** (requires Xcode 26+, `brew install xcodegen`, and a connected iPhone):
+
+   ```bash
+   cp iOS/Config/Signing.local.xcconfig.example iOS/Config/Signing.local.xcconfig
+   # Set DEVELOPMENT_TEAM = YOUR_TEAM_ID inside iOS/Config/Signing.local.xcconfig
+   iOS/scripts/install.sh
+   ```
+
+4. Open **Runout** on your iPhone and scan the QR code (or tap the discovered Mac / paste the
+   `runoutbar://pair?...` link).
+
 ## How it works
 
 - **Work-week runway**: projects when each capacity lane reaches its limit (`98%` switch threshold
@@ -249,6 +306,17 @@ notifications, and Open at Login.
 - `~/Library/Application Support/RunoutBar/history.json`: 8 days of samples for the charts and
   pace.
 - `~/Library/Application Support/RunoutBar/alerts.json`: what was last notified.
+- When **Enable iOS Companion API** is enabled:
+  - Runs an embedded authenticated HTTP/1.1 + SSE server (`NWListener` bound to `127.0.0.1`, or
+    local Wi-Fi with `_runoutbar._tcp` Bonjour only when **Allow local Wi-Fi** is enabled) using a
+    `0600` Bearer token at `~/.config/runout-bar/companion-token`.
+  - Automatically runs `tailscale status --self --json` and `tailscale serve --bg` / `off` when
+    Tailscale is installed and online, keeping traffic private inside your tailnet (`tailnet only`).
+  - Stores companion settings, registered iOS device push tokens, and manual subscription dates in
+    `~/Library/Application Support/RunoutBar/{companion-settings.json,companion-devices.json,subscriptions.json}`
+    (`companion-devices.json` with `0600` permissions), and sends APNs pushes directly to
+    `api.push.apple.com` / `api.sandbox.push.apple.com` only if you configure an `.p8` key in
+    `~/.config/runout-bar/apns-config.json` (`0600`).
 
 There is no telemetry. [SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
@@ -261,17 +329,25 @@ To remove the app, choose Quit in its right-click menu, then delete
 ## Development
 
 ```bash
-swift test                                            # the RunoutCore test suite
-swift run RunoutBar --demo                            # the app on made-up accounts
-swift run RunoutBar --snapshot /tmp/runout-bar --demo # every screen in dark and light, as PNG files
-scripts/build-app.sh                                  # the release app bundle in build/
+swift test --package-path Packages/RunoutDomain      # cross-platform RunoutDomain test suite
+swift test                                            # RunoutCore & companion server test suite
+swift run RunoutBar --demo                            # macOS app on made-up accounts
+swift run RunoutBar --snapshot /tmp/runout-bar --demo # macOS screens in dark and light, as PNG files
+scripts/build-app.sh                                  # macOS release app bundle in build/
+scripts/package-ios-release.sh                        # unsigned iOS .ipa + .sha256 in build/
+cd iOS && xcodegen generate                           # regenerate RunoutCompanion.xcodeproj
 ```
 
-- `Sources/RunoutCore`: status, Codex and Google AI parsing, pace and run-out models, Claude
-  resets and the API queue, history, alerts, update logic and process helpers. Covered by
-  `Tests/RunoutCoreTests`.
-- `Sources/RunoutBar`: the status item, popover and SwiftUI views.
-- `scripts/`: build, install, icon and brand image scripts.
+- `Packages/RunoutDomain`: cross-platform models, capacity lanes, work-week runway, alerts, manual
+  subscriptions, and companion/widget wire protocol.
+- `Sources/RunoutCore`: status, Codex and Google AI parsing, Claude resets and API queue, companion
+  HTTP/SSE server, Tailscale helper, direct APNs client, update logic and process helpers. Covered
+  by `Tests/RunoutCoreTests`.
+- `Sources/RunoutBar`: the macOS status item, popover and SwiftUI views.
+- `iOS/`: native iOS 26+ Liquid Glass companion app (`RunoutCompanion`), Home/Lock Screen widgets +
+  Live Activity (`RunoutWidgets`), push cache updater (`RunoutNotificationService`), shared
+  Keychain/App Group networking (`Shared`), and XcodeGen spec (`iOS/project.yml`).
+- `scripts/`: build, install, packaging, icon and brand image scripts.
 - `docs/`: how the projection, the resets and the updates work.
 
 Without `--demo`, `swift run RunoutBar` reads your real TeamClaude, Codex and Google AI, and

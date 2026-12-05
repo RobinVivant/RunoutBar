@@ -1,102 +1,10 @@
 import Foundation
 
-/// One banked Claude reset, as the proxy's control routes or Anthropic list it for the account.
-public struct ClaudeResetGrant: Identifiable, Sendable, Hashable {
-    public enum Kind: String, Sendable {
-        case weekly, fable, session
-
-        public var title: String {
-            switch self {
-            case .weekly: return "Weekly"
-            case .fable: return "Fable"
-            case .session: return "Session"
-            }
-        }
-    }
-
-    /// The in-memory handle a spend names.
-    public var id: String
-    public var kind: Kind
-    public var label: String?
-    public var resetsLeft: Int
-    public var resetsTotal: Int?
-    /// Upstream limit names this reset clears, such as `seven_day`.
-    public var clears: [String]
-    public var endsAt: Date?
-    public var usableNow: Bool
-    public var paused: Bool
-    /// Whether Anthropic says the limit must be reached first; nil when it does not say.
-    public var useRequiresLimit: Bool?
-    public var unavailableReason: String?
-    /// The one Anthropic would spend next.
-    public var isNext: Bool
-    /// Server-computed block reason from `/teamclaude/resets*`, or nil when usable or absent.
-    public var serverBlocked: String? = nil
-    /// Server-computed warnings from `/teamclaude/resets*`; nil for legacy/demo statuses.
-    public var serverWarnings: [String]? = nil
-}
-
-/// An account's reset status, read from the running proxy's control routes.
-public struct ClaudeResetStatus: Sendable, Hashable {
-    public var eligible: Bool
-    public var ineligibleReason: String?
-    public var atLimit: Bool
-    /// Upstream limit names that are exhausted right now.
-    public var exhausted: [String]
-    public var cooldownUntil: Date?
-    public var weeklyResetsAt: Date?
-    public var grants: [ClaudeResetGrant]
-    public var readAt: Date
-    public var readableAt: Date? = nil
-    public var stale = false
-    public var error: String? = nil
-    public var fleetHoldUntil: Date? = nil
-
-    /// A spend may name a reset from a reading this recent; the server checks the claim itself.
-    public func isFresh(at now: Date) -> Bool { now.timeIntervalSince(readAt) <= ClaudeResets.claimTTL }
-
-    /// Why this reset cannot be spent, or nil when it can.
-    public func blocked(_ grant: ClaudeResetGrant, now: Date) -> String? {
-        if let serverBlocked = grant.serverBlocked { return serverBlocked }
-        if let ends = grant.endsAt, ends <= now { return "Expired" }
-        if grant.serverWarnings != nil {
-            return grant.resetsLeft < 1 ? "None left" : nil
-        }
-        if !eligible { return "Not eligible" + (ineligibleReason.map { " (\(ClaudeResets.words($0)))" } ?? "") }
-        if grant.resetsLeft < 1 { return "None left" }
-        if grant.paused { return "Paused" }
-        if !grant.usableNow {
-            return "Not usable now" + (grant.unavailableReason.map { " (\(ClaudeResets.words($0)))" } ?? "")
-        }
-        return nil
-    }
-
-    /// Reasons a spend may be wasted or refused. They do not prevent a manual confirmation.
-    public func warnings(_ grant: ClaudeResetGrant, now: Date) -> [String] {
-        if let serverWarnings = grant.serverWarnings { return serverWarnings }
-        var warnings: [String] = []
-        if !atLimit, grant.useRequiresLimit != false {
-            warnings.append("This account is not at a usage limit. Anthropic may still accept, and the reset is then spent.")
-        }
-        if !exhausted.contains(where: { $0.hasPrefix("seven_day") }) {
-            warnings.append("No weekly limit is exhausted.")
-        }
-        let uncovered = exhausted.filter { !grant.clears.contains($0) }
-        if !uncovered.isEmpty {
-            warnings.append("It does not clear \(ClaudeResets.limits(uncovered)), which \(uncovered.count == 1 ? "is" : "are") exhausted.")
-        }
-        if let cooldown = cooldownUntil, cooldown > now {
-            warnings.append("Anthropic reports a reset cooldown until \(Format.dayTime(cooldown)).")
-        }
-        return warnings
-    }
-}
-
 /// Reads and spends banked Claude resets through the running proxy's control routes
 /// (`GET /teamclaude/resets`, `POST /teamclaude/resets/read`, `POST /teamclaude/resets/redeem`,
 /// and their `/teamrouter/...` aliases) without importing internal modules or reading tokens.
 public enum ClaudeResets {
-    public static let claimTTL: TimeInterval = 15 * 60
+    public static let claimTTL: TimeInterval = ClaudeResetCopy.claimTTL
 
     static let apiKeyRequiredMessage = "The proxy requires an API key (401)"
 
@@ -132,24 +40,12 @@ public enum ClaudeResets {
     }
 
     /// "seven_day_overage_included" → "Fable weekly".
-    static func limitName(_ raw: String) -> String {
-        switch raw {
-        case "five_hour": return "5-hour"
-        case "seven_day": return "weekly"
-        case "seven_day_overage_included": return "Fable weekly"
-        default: return words(raw)
-        }
-    }
+    static func limitName(_ raw: String) -> String { ClaudeResetCopy.limitName(raw) }
 
     /// ["seven_day", "five_hour"] → "the weekly and 5-hour limits".
-    public static func limits(_ raw: [String]) -> String {
-        let names = raw.map(limitName)
-        guard let last = names.last else { return "no limit" }
-        if names.count == 1 { return "the \(last) limit" }
-        return "the \(names.dropLast().joined(separator: ", ")) and \(last) limits"
-    }
+    public static func limits(_ raw: [String]) -> String { ClaudeResetCopy.limits(raw) }
 
-    static func words(_ raw: String) -> String { raw.replacingOccurrences(of: "_", with: " ") }
+    static func words(_ raw: String) -> String { ClaudeResetCopy.words(raw) }
 
     public static func controlBaseURL(dashboard: String, port: Int? = nil) -> URL? {
         guard let parsed = URL(string: dashboard),

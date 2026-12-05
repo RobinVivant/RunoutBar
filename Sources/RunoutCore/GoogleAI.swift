@@ -18,17 +18,7 @@ public enum GoogleAI {
     public static let knownSessionTTL: TimeInterval = 60 * 60
 
     /// Live and recent top-level Antigravity sessions, read without touching credentials or message text.
-    public struct SessionActivity: Sendable, Equatable {
-        public var active: Int
-        public var known: Int
-        public var lastUsed: Date?
-
-        public init(active: Int = 0, known: Int = 0, lastUsed: Date? = nil) {
-            self.active = active
-            self.known = known
-            self.lastUsed = lastUsed
-        }
-    }
+    public typealias SessionActivity = GoogleSessionActivity
 
     /// True for the placeholder row and for any quota group's id, and false for an email such as `google@…`.
     public static func isKey(_ id: String) -> Bool { id == key || id.hasPrefix("\(key).") }

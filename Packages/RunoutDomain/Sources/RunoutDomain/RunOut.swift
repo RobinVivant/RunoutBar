@@ -7,7 +7,7 @@ import Foundation
 /// Usage counts in percentage points of an account. Pace prefers recency over the last two
 /// workdays so mid-week model switches reflect promptly without oscillating on single prompts.
 public struct PoolRunOut: Sendable, Hashable {
-    public enum State: String, Sendable {
+    public enum State: String, Codable, Sendable, Comparable {
         /// No measurable burn in the pace window and not exhausted.
         case idle
         /// Active burn, projected to last until the target.
@@ -16,9 +16,20 @@ public struct PoolRunOut: Sendable, Hashable {
         case short
         /// Out now, or runs out today before the target.
         case critical
+
+        private var severity: Int {
+            switch self {
+            case .idle: return 0
+            case .lasts: return 1
+            case .short: return 2
+            case .critical: return 3
+            }
+        }
+
+        public static func < (lhs: State, rhs: State) -> Bool { lhs.severity < rhs.severity }
     }
 
-    public enum PaceBasis: String, Sendable, Hashable {
+    public enum PaceBasis: String, Codable, Sendable, Hashable {
         case twoWorkdays = "last 2 workdays"
         case recencyWeighted = "2-day recency"
         case activeToday = "active today"

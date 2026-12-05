@@ -24,6 +24,8 @@ jobs:
           sw_vers
           swift --version
           node --version || true
+      - name: Test RunoutDomain
+        run: swift test --package-path Packages/RunoutDomain
       - name: Test
         run: swift test
       - name: Build and package the app
@@ -36,3 +38,31 @@ jobs:
           name: snapshots
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: error
+
+  ios-lint:
+    name: iOS Project Integrity & Scrub Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate project.yml, plists, and secret scrubbing
+        run: |
+          python3 -c '
+          import pathlib, plistlib, re
+
+          yml = pathlib.Path("iOS/project.yml").read_text(encoding="utf-8")
+          assert re.search(r"^name:\s*RunoutCompanion\b", yml, re.M), "Missing project name: RunoutCompanion"
+          for target in ("RunoutCompanion:", "RunoutWidgets:", "RunoutNotificationService:"):
+              assert target in yml, f"Missing target {target} in iOS/project.yml"
+          assert not re.search(r"DEVELOPMENT_TEAM\s*:", yml), "Hardcoded DEVELOPMENT_TEAM found in iOS/project.yml"
+
+          for path in list(pathlib.Path("iOS").rglob("*.plist")) + list(pathlib.Path("iOS").rglob("*.entitlements")):
+              with path.open("rb") as f:
+                  plistlib.load(f)
+              print("Validated plist:", path)
+          '
+          if grep -rnE --exclude-dir=.git --exclude-dir=build --exclude-dir=.build \
+            "DEVELOPMENT_TEAM\s*[:=]\s*[\"']?[A-Z0-9]{10}|00008110-000C69D63E84801E|diplodocus-inconnu|robin\.vivant@(gmail|icloud)\.com" \
+            Sources Packages Tests iOS scripts README.md .github; then
+            echo "Found unredacted team, device, tailnet, or personal identifiers!"
+            exit 1
+          fi
