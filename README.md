@@ -13,6 +13,10 @@ Runout Bar tracks Claude, Codex and Google AI limits in your Mac menu bar and on
 It uses [TeamClaude](https://github.com/KarpelesLab/teamclaude) to rotate Claude and Codex
 subscriptions in separate pools. With just one Codex subscription, it reads the CLI directly.
 
+**[Install on Mac](#quickstart)** · **[Pair your iPhone](#install-and-pair-your-iphone)** ·
+**[Set up Codex pooling](#automatic-codex-pooling)** ·
+**[Downloads and checksums](https://github.com/RobinVivant/RunoutBar/releases/latest)**
+
 <p align="center">
   <img src="docs/screenshots/usage-dark.png" width="32%" align="top" alt="Usage tab: sessions, next limit wall, work-week runway across lanes, weekly pace chart and grouped account rows">
   <img src="docs/screenshots/detail-dark.png" width="32%" align="top" alt="Account view: 5-hour and weekly timelines, extra-usage spend and cap controls, banked resets and session details">
@@ -34,10 +38,11 @@ Runout Bar uses an existing installation when available. Set `"teamclaude": ""` 
 curl -fsSL https://raw.githubusercontent.com/RobinVivant/RunoutBar/main/scripts/get.sh | bash
 ```
 
-The [script](scripts/get.sh) downloads the latest release, checks it against its SHA-256 file and
-its signature, copies `Runout Bar.app` to `~/Applications` and opens it. Grouped level bars appear
-in the menu bar; click them for the dashboard. The first launch from an Applications folder
-turns on Open at Login. Run the same line again to update.
+The [script](scripts/get.sh) checks the Mac download against its SHA-256 file, verifies the app
+signature, copies `Runout Bar.app` to `~/Applications` and opens it. Click the level bars in the
+menu bar for the dashboard. The first launch from an Applications folder turns on Open at Login.
+Run the same command again to update. If you also use Runout on your iPhone, install the
+[matching companion](#install-and-pair-your-iphone) to see pooled Codex accounts there.
 
 After a first TeamClaude install, choose **Add Account** for Claude or **Add Codex** for a
 ChatGPT subscription. The proxy starts with the first account and at every login. Claude Code runs
@@ -48,18 +53,25 @@ first launch of Runout Bar moves your config, history and settings to the new na
 
 ### Automatic Codex pooling
 
-Open **Sources > Codex pool > Add Codex** and sign in to a second ChatGPT subscription you own.
-The same flow works from Terminal with `teamclaude login --codex`. The separate `codex login`
-doesn't count toward the pool. TeamClaude describes
+Starting with 1.8.0, Runout Bar can route new Codex CLI sessions through TeamClaude.
+Install the Codex CLI and use a local proxy. TeamClaude describes
 [Codex support as experimental](https://github.com/KarpelesLab/teamclaude/blob/master/docs/accounts.md#codex-accounts-experimental).
 
-**Automatic** is on by default. When the local proxy reports at least two enabled Codex
-subscriptions, look for **active** in Sources and start a new `codex` session as usual.
-Usage shows each account and one combined Codex runway. Running sessions keep their provider.
+1. On your Mac, open **Sources > Codex pool > Add Codex** for each ChatGPT subscription you own.
+   You can also run `teamclaude login --codex` in Terminal. The separate `codex login` doesn't count.
+2. Leave **Automatic** on. With two or more enabled subscriptions, the pool becomes **active**
+   on refresh. If both are already configured, skip straight to this step.
+3. Open a new `codex` session. TeamClaude rotates requests as limits approach. **Usage** shows
+   each account, the next route and one combined Codex runway on your Mac and paired iPhone.
+   Existing sessions keep their provider.
 
-Runout Bar restores the previous default when fewer than two subscriptions remain or you turn
-off **Automatic**. It leaves custom providers and endpoints alone. See
-[Codex pooling](docs/codex-pooling.md) for private key storage, troubleshooting and removal.
+If the proxy requires a key, use TeamClaude 1.1.34 or later. Runout Bar creates a dedicated
+inference-only key and saves it in owner-only Codex settings. The admin key and subscription
+tokens stay out of those settings.
+
+Turning off **Automatic** or dropping below two subscriptions restores the previous default and
+revokes the managed key. Runout Bar leaves custom providers and endpoints alone.
+[Read the setup and recovery guide](docs/codex-pooling.md).
 
 ### Download by hand
 
@@ -176,27 +188,38 @@ The iOS screenshots show the built-in [demo mode](#try-it-without-an-account) (`
   expiry, extra usage, and proxy health, with quiet hours), backed by on-device
   `UNCalendarNotificationTrigger` reminders for timed expiries when your Mac sleeps.
 
-### Install & pair iOS
+### Install and pair your iPhone
 
-1. **Mac side**: in **Runout Bar -> Sources -> iOS Companion**, turn on **Enable iOS Companion API**
-   (Runout Bar configures `tailscale serve` automatically when Tailscale is online; also toggle
-   **Allow local Wi-Fi** if pairing on LAN). Optionally import an APNs `.p8` key from
-   [Apple Developer Keys](https://developer.apple.com/account/resources/authkeys/list) for background
-   push alerts.
-2. **Sideload / Re-sign `.ipa`**: download `Runout-<version>-iOS-unsigned.ipa` from the
-   [latest release](https://github.com/RobinVivant/RunoutBar/releases/latest) (unsigned, with no
-   provisioning profiles or device UDIDs) and sign/install it with AltStore, SideStore, Sideloadly,
-   or Xcode.
-3. **Or build from source** (requires Xcode 26+, `brew install xcodegen`, and a connected iPhone):
+1. On your Mac, go to **Sources > iOS Companion** and turn on **Enable iOS Companion API**.
+   Runout Bar configures Tailscale Serve when Tailscale is online. Turn on **Allow local Wi-Fi**
+   to pair over your local network.
+2. Download `Runout-<version>-iOS-unsigned.ipa` and its `.sha256` file from the
+   [same release as the Mac app](https://github.com/RobinVivant/RunoutBar/releases/latest).
+   The IPA includes the companion, widgets and notification extension. Sign it before installing
+   with AltStore, SideStore or Sideloadly. For a build signed with your own Apple development
+   team, follow the [Xcode instructions](#install-with-xcode) below.
+3. Open **Runout** on your iPhone. On first setup, scan the QR code in the Mac app or choose
+   the discovered Mac. If you already paired these devices, check that **Usage** refreshes.
 
-   ```bash
-   cp iOS/Config/Signing.local.xcconfig.example iOS/Config/Signing.local.xcconfig
-   # Set DEVELOPMENT_TEAM = YOUR_TEAM_ID inside iOS/Config/Signing.local.xcconfig
-   iOS/scripts/install.sh
-   ```
+For background push alerts, you can import an APNs `.p8` key from
+[Apple Developer Keys](https://developer.apple.com/account/resources/authkeys/list) on your Mac.
 
-4. Open **Runout** on your iPhone and scan the QR code (or tap the discovered Mac / paste the
-   `runoutbar://pair?...` link).
+#### Install with Xcode
+
+Use Xcode 26 or later and a connected iPhone. From the repository root, install XcodeGen
+and create a local signing file once.
+
+```bash
+brew install xcodegen
+cp -n iOS/Config/Signing.local.xcconfig.example iOS/Config/Signing.local.xcconfig
+```
+
+Set `DEVELOPMENT_TEAM` in `iOS/Config/Signing.local.xcconfig` to your Apple team ID.
+Run this command to install or update the companion.
+
+```bash
+iOS/scripts/install.sh
+```
 
 ## How it works
 

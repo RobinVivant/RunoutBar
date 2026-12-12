@@ -41,10 +41,23 @@ fi
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/Payload"
-cp -R "$app" "$stage/Payload/RunoutCompanion.app"
+staged="$stage/Payload/RunoutCompanion.app"
+cp -R "$app" "$staged"
 
 # Strip any provisioning profiles or signatures so the IPA is cleanly sideloadable/re-signable.
-find "$stage/Payload/RunoutCompanion.app" \( -name "embedded.mobileprovision" -o -name "_CodeSignature" \) -prune -exec rm -rf {} +
+find "$staged" \( -name "embedded.mobileprovision" -o -name "_CodeSignature" \) -prune -exec rm -rf {} +
+
+# XcodeGen sets the iOS version separately. Check every bundle and remove build-machine paths
+# from debug symbols in the public copies, leaving Xcode's build products untouched.
+for bundle in "$staged" "$staged"/PlugIns/*.appex; do
+  built_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Info.plist")"
+  if [[ "$built_version" != "$version" ]]; then
+    echo "$(basename "$bundle") has version $built_version, expected $version" >&2
+    exit 1
+  fi
+  executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")"
+  xcrun strip -S "$bundle/$executable"
+done
 
 mkdir -p build
 ipa="build/Runout-$version-iOS-unsigned.ipa"

@@ -64,7 +64,7 @@ extension AppModel {
         for account in accounts {
             identityMap[account.id] = identity(account.id)
         }
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7.0"
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.8.0"
         return CompanionSnapshot(
             schemaVersion: 1,
             generatedAt: Date(),

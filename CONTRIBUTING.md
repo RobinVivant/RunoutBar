@@ -94,16 +94,26 @@ By contributing, you agree that your contribution is licensed under the [MIT Lic
 
 ## Releases
 
-A maintainer publishes a release by setting `CFBundleShortVersionString` in `Resources/Info.plist`
-through a pull request, then pushing a tag of the same version from `main`:
+Use one release for both platforms. In a pull request, set `CFBundleShortVersionString` in
+`Resources/Info.plist` and `MARKETING_VERSION` in `iOS/project.yml` to the same version.
+Increment both build numbers. After merging, tag the tested commit on `main`.
 
 ```bash
 git tag v1.2.3 && git push origin v1.2.3
 ```
 
-The Release workflow tests the tag, builds the app with `scripts/package-release.sh` and publishes
-the zip and its SHA-256 file. The build is ad-hoc signed and not notarized, which is why the
-README tells users how to allow it.
+The Release workflow tests the tag and publishes the ad-hoc signed Mac zip and its SHA-256
+file. Build the unsigned iPhone app from a clean checkout of that tag with Xcode and XcodeGen.
+After the workflow publishes the release, attach the IPA and its checksum.
+
+```bash
+scripts/package-ios-release.sh v1.2.3
+(cd build && shasum -a 256 -c Runout-1.2.3-iOS-unsigned.ipa.sha256)
+gh release upload v1.2.3 build/Runout-1.2.3-iOS-unsigned.ipa{,.sha256}
+```
+
+Check that both downloads and their checksums are available on the release page. Only the
+unsigned IPA belongs on GitHub. Keep device builds and local signing settings private.
 
 ## Security issues
 

@@ -189,7 +189,7 @@ public enum DemoSnapshot {
             generatedAt: now,
             lastRefresh: now,
             hostName: "Demo Mac",
-            appVersion: "1.6.0",
+            appVersion: "1.8.0",
             accounts: accounts,
             identities: identities,
             proxy: proxy,
