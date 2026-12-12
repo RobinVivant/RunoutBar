@@ -25,7 +25,7 @@ struct AccountDetailView: View {
                     headerCard(account: account, identity: identity, now: now)
                     windowsCard(account: account, now: now)
 
-                    if account.provider == .claude && !account.isApiKey && !store.snapshot.teamClaudeDisabled {
+                    if account.usesTeamClaude && !account.isApiKey && !store.snapshot.teamClaudeDisabled {
                         controlsCard(account: account, identity: identity)
                     }
 
@@ -218,7 +218,8 @@ struct AccountDetailView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.glassProminent)
-                        .disabled(account.routing || store.isDemoMode || store.actionInFlight)
+                        .disabled(account.routing || account.switchName == nil || !store.snapshot.proxy.up
+                                  || store.isDemoMode || store.actionInFlight)
 
                         if let xu = account.extraUsageInfo {
                             Button {
@@ -274,7 +275,11 @@ struct AccountDetailView: View {
                         .foregroundStyle(exp.timeIntervalSince(now) <= 7 * 86_400 ? RunoutPalette.amber : .secondary)
                 }
 
-                if account.provider == .codex {
+                if account.isPooledCodex {
+                    Text("TeamClaude reports this subscription's resets. They are read-only here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if account.isDirectCodex {
                     if (resets?.available ?? 0) > 0 {
                         Button("Spend 1 Codex Reset (Face ID)", role: .destructive) {
                             confirmSpendCodex = true
@@ -282,7 +287,11 @@ struct AccountDetailView: View {
                         .buttonStyle(.glass)
                         .disabled(store.isDemoMode || store.actionInFlight)
                     }
-                } else if account.provider == .claude {
+                } else if account.ambiguousRoute {
+                    Text("TeamClaude needs a unique account name to read or spend a reset here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if account.canManageClaudeResets {
                     Button {
                         Task { await store.readClaudeResets(account.id) }
                     } label: {

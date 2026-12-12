@@ -54,6 +54,14 @@ struct ProviderSection: Identifiable {
     var id: Provider { provider }
     var provider: Provider
     var accounts: [AccountSnapshot]
+    var pooled: Bool { accounts.first?.usesTeamClaude == true }
+    var title: String {
+        switch provider {
+        case .claude: return "ANTHROPIC · TEAMCLAUDE POOL"
+        case .codex: return pooled ? "CODEX · TEAMCLAUDE POOL" : "OPENAI · CODEX"
+        case .google: return "GOOGLE AI · ANTIGRAVITY"
+        }
+    }
 }
 
 enum UpdatePhase: Equatable {
@@ -164,6 +172,9 @@ final class AppModel {
     private(set) var reconnectPhase: ReconnectPhase = .idle
     /// The id of the sign-in `reconnectPhase` is about.
     private(set) var reconnectSubject: String?
+    private(set) var automaticCodexPooling: Bool
+    private(set) var codexRouting: CodexRouting.State = .direct
+    private(set) var codexReloadPending = false
 
     var tab: Tab = .usage
     var selectedAccount: String?
@@ -250,6 +261,7 @@ final class AppModel {
 
     init(demo: Bool = CommandLine.arguments.contains("--demo")) {
         self.demo = demo
+        automaticCodexPooling = demo || (UserDefaults.standard.object(forKey: "automaticCodexPooling") as? Bool ?? true)
         let (config, error) = demo ? (DemoData.config, nil) : AppConfig.load()
         self.config = config
         self.configError = error
@@ -349,8 +361,8 @@ final class AppModel {
         savedProxyApiKey = ProxyKeyStore.load()
         proxyKeyError = nil
         proxyAuthRequired = false
-        if Codex.locate(configured: config.codex) == nil {
-            accounts.removeAll { $0.provider == .codex }
+        if config.codexDisabled || Codex.locate(configured: config.codex) == nil {
+            accounts.removeAll { $0.isDirectCodex || (config.codexDisabled && $0.isPooledCodex) }
         }
         if GoogleAI.locate(configured: config.agy) == nil {
             accounts.removeAll { $0.provider == .google }
@@ -377,6 +389,7 @@ final class AppModel {
             let stamp = Date()
             accounts = DemoData.accounts(now: stamp)
             proxy = DemoData.proxy(now: stamp)
+            codexRouting = accounts.contains(where: \.isPooledCodex) ? .pooled : .direct
             googleSessionActivity = GoogleAI.SessionActivity(active: 2, known: 5,
                                                              lastUsed: stamp.addingTimeInterval(-45))
             installedTeamClaude = proxy.version
@@ -387,39 +400,71 @@ final class AppModel {
         }
         let config = self.config
         let env = toolEnvironment
-        let wantCodex = force || codexFetchedAt.map { Date().timeIntervalSince($0) > 110 } ?? true
         let wantGoogle = force || googleFetchedAt.map { Date().timeIntervalSince($0) > GoogleAI.interval - 10 } ?? true
 
-        async let claude: Result<(accounts: [AccountSnapshot], proxy: ProxySnapshot), Error>? =
-            config.teamClaudeDisabled ? nil : Self.fetchClaude(cli: teamclaudePath, config: config, env: env)
-        async let codex = wantCodex ? Self.fetchCodex(config: config, env: env) : nil
         async let google = wantGoogle ? Self.fetchGoogle(config: config, env: env) : nil
         async let googleSessions = Self.fetchGoogleSessions(config: config, now: Date())
-        let (claudeResult, codexResult, googleResult, sessionActivity) =
-            await (claude, codex, google, googleSessions)
-        let stamp = Date()
-
+        let automatic = automaticCodexPooling
+        var pool = config.teamClaudeDisabled ? nil : await Self.fetchPool(cli: teamclaudePath, config: config, env: env)
+        // A terminal login may have changed the pool since the proxy started. Ask it to reload
+        // once and base routing on the new live list. A failed reload has an explicit retry.
+        if automatic, !readOnly, configError == nil, case .success(let status) = pool {
+            let pending = CodexRouting.needsAccountReload(config: config, proxy: status.proxy, environment: env)
+            if pending, !codexReloadPending || force {
+                let reload = await reloadCodexLogin(on: status.proxy)
+                codexReloadPending = reload != .ok
+                if reload == .ok {
+                    pool = await Self.fetchPool(cli: teamclaudePath, config: config, env: env)
+                    if case .success(let updated) = pool {
+                        codexReloadPending = CodexRouting.needsAccountReload(config: config, proxy: updated.proxy,
+                                                                            environment: env)
+                    }
+                } else {
+                    proxyAuthRequired = reload == .authRequired
+                }
+            } else if !pending, codexReloadPending,
+                      reconnectSubject == nil || status.proxy.codexSignIns != proxy.codexSignIns {
+                // A restart or a reload outside the app may already have picked up the change.
+                codexReloadPending = false
+                if reconnectSubject == Self.newCodexAccount.id { clearReconnect() }
+            }
+        }
         var merged: [AccountSnapshot] = []
-        switch claudeResult {
+        var newProxy: ProxySnapshot
+        switch pool {
         case .success(let result):
             merged = result.accounts
-            proxy = result.proxy
+            newProxy = result.proxy
         case .failure(let error):
             // Keep the last values on screen, marked stale, while the proxy is down.
-            proxy = .down(error.localizedDescription)
-            let previous = accounts.filter { $0.provider == .claude }
+            newProxy = .down(error.localizedDescription)
+            newProxy.codexSignIns = proxy.codexSignIns
+            let previous = accounts.filter(\.usesTeamClaude)
             merged = previous.isEmpty
                 ? config.accounts.keys.sorted().filter { $0 != AppConfig.codexKey && !GoogleAI.isKey($0) }
-                    .map { AccountSnapshot.unavailable($0, provider: .claude, error: "Proxy not responding") }
-                : previous.map { var account = $0; account.error = "Proxy not responding"; return account }
+                    .map { AccountSnapshot.unavailable($0, provider: $0.hasPrefix(AccountDefaults.codexPoolPrefix)
+                        ? .codex : .claude, error: "Proxy not responding") }
+                : previous.map { var row = $0; row.error = "Proxy not responding"; row.routing = false; return row }
         case nil:
-            proxy = ProxySnapshot()
+            newProxy = ProxySnapshot()
         }
 
-        if wantCodex {
-            codexFetchedAt = stamp
-            if var codex = codexResult {
-                if codex.error != nil, codex.windows.isEmpty, let last = accounts.first(where: { $0.provider == .codex }) {
+        if !automatic || config.codexDisabled { merged.removeAll(where: \.isPooledCodex) }
+        let pooled = merged.contains(where: \.isPooledCodex)
+        if !readOnly && configError == nil {
+            if automatic, codexReloadPending, newProxy.up, !config.codexDisabled {
+                codexRouting = .attention("TeamClaude has not picked up the saved Codex sign-ins. Retry the reload.")
+            } else {
+                codexRouting = await CodexRouting.synchronize(config: config, proxy: newProxy, automatic: automatic,
+                                                             environment: env, supportDir: Self.supportDir)
+            }
+        }
+        if pooled || config.codexDisabled {
+            codexFetchedAt = nil
+        } else if force || codexFetchedAt.map({ Date().timeIntervalSince($0) > 110 }) ?? true {
+            codexFetchedAt = Date()
+            if var codex = await Self.fetchCodex(config: config, env: env) {
+                if codex.error != nil, codex.windows.isEmpty, let last = accounts.first(where: \.isDirectCodex) {
                     // Keep the last values, with the new error and what it says about the login.
                     let (message, signIn) = (codex.error, codex.signIn)
                     codex = last
@@ -428,10 +473,13 @@ final class AppModel {
                 }
                 merged.append(codex)
             }
-        } else if let last = accounts.first(where: { $0.provider == .codex }) {
+        } else if let last = accounts.first(where: \.isDirectCodex) {
             merged.append(last)
         }
 
+        let (googleResult, sessionActivity) = await (google, googleSessions)
+        let stamp = Date()
+        proxy = newProxy
         let lastGoogle = accounts.filter { $0.provider == .google }
         var googleRows: [AccountSnapshot]
         if wantGoogle {
@@ -447,6 +495,7 @@ final class AppModel {
         merged += googleRows
 
         accounts = config.ordered(merged)
+        if let selectedAccount, account(selectedAccount) == nil { self.selectedAccount = nil }
         readInstalledVersion()
         if let running = proxy.version { installedTeamClaude = teamClaudeOnDisk ?? running }
         now = stamp
@@ -472,7 +521,7 @@ final class AppModel {
         }
     }
 
-    nonisolated static func fetchClaude(cli: String, config: AppConfig, env: [String: String]) async
+    nonisolated static func fetchPool(cli: String, config: AppConfig, env: [String: String]) async
         -> Result<(accounts: [AccountSnapshot], proxy: ProxySnapshot), Error> {
         do {
             let result = try await Shell.run(cli, ["status", "--json"],
@@ -570,7 +619,8 @@ final class AppModel {
     func identity(_ id: String) -> AccountIdentity {
         let index = accounts.firstIndex { $0.id == id } ?? accounts.count
         let account = accounts.first { $0.id == id }
-        let known: Provider = id == AppConfig.codexKey ? .codex : GoogleAI.isKey(id) ? .google : .claude
+        let known: Provider = id == AppConfig.codexKey || id.hasPrefix(AccountDefaults.codexPoolPrefix)
+            ? .codex : GoogleAI.isKey(id) ? .google : .claude
         return config.identity(for: id, provider: account?.provider ?? known, index: index, title: account?.title)
     }
 
@@ -578,7 +628,19 @@ final class AppModel {
 
     var teamClaudeDisabled: Bool { config.teamClaudeDisabled }
 
-    var codexConfiguredDisabled: Bool { config.codex?.trimmingCharacters(in: .whitespaces).isEmpty == true }
+    var codexConfiguredDisabled: Bool { config.codexDisabled }
+    var codexPool: [AccountSnapshot] { accounts.filter(\.isPooledCodex) }
+    var codexRoutingError: String? {
+        if case .attention(let message) = codexRouting { return message }
+        return nil
+    }
+
+    func setAutomaticCodexPooling(_ enabled: Bool) async {
+        guard !refusedInDemo(), !readOnly, !refreshing else { return }
+        automaticCodexPooling = enabled
+        defaults.set(enabled, forKey: "automaticCodexPooling")
+        await refresh(force: true)
+    }
 
     var googleConfiguredDisabled: Bool { config.agy?.trimmingCharacters(in: .whitespaces).isEmpty == true }
 
@@ -620,6 +682,7 @@ final class AppModel {
     /// Short tag used in the menu bar when prefixing an earliest-short lane.
     func shortTag(for lane: CapacityLane) -> String {
         if lane.provider == .claude { return "Cl" }
+        if lane.provider == .codex && lane.kind.isPooled { return "Cx" }
         return lane.accounts.first.map { identity($0.id).letter } ?? String(lane.title.prefix(1)).uppercased()
     }
 
@@ -635,7 +698,7 @@ final class AppModel {
         }
     }
 
-    var claudeActiveSessions: Int { proxy.activeSessions }
+    var proxyActiveSessions: Int { proxy.activeSessions }
 
     var googleActiveSessions: Int {
         googleSessionActivity?.active
@@ -648,19 +711,19 @@ final class AppModel {
     }
 
     /// Active sessions across TeamClaude and Google AI.
-    var activeSessions: Int { claudeActiveSessions + googleActiveSessions }
+    var activeSessions: Int { proxyActiveSessions + googleActiveSessions }
 
     /// Recent sessions across TeamClaude and Google AI.
     var knownSessions: Int { proxy.knownSessions + googleKnownSessions }
 
     var sourcesNeedAttention: Bool {
         (!teamClaudeDisabled && (updateAvailable || (teamClaudeFound && !proxy.up && lastRefresh != nil)))
-            || !signInsDue.isEmpty
+            || !signInsDue.isEmpty || codexRoutingError != nil
     }
 
     var hasMenuBarWarning: Bool {
         (!teamClaudeDisabled && !needsAccount && !proxy.up && lastRefresh != nil)
-            || signIns.contains { $0.stage(at: now) == .lapsed }
+            || signIns.contains { $0.stage(at: now) == .lapsed } || codexRoutingError != nil
     }
 
     func pace(_ account: AccountSnapshot, _ window: LimitWindow) -> Pace? {
@@ -670,9 +733,9 @@ final class AppModel {
                               threshold: account.effectiveThreshold(for: window.id, proxyThreshold: proxy.threshold))
     }
 
-    /// Whether `account`'s live status is trustworthy right now: fresh and, for Claude, backed by a reachable proxy.
+    /// Proxy-backed accounts need both fresh data and a reachable proxy.
     func isLive(_ account: AccountSnapshot) -> Bool {
-        !account.isStale(at: now) && (account.provider != .claude || proxy.up)
+        !account.isStale(at: now) && (!account.usesTeamClaude || proxy.up)
     }
 
     /// Whether `account` is confirmed to be actively billing paid extra usage right now.
@@ -700,7 +763,7 @@ final class AppModel {
         let label = identity(account.id).label
         var lines: [String]
         switch account.provider {
-        case .codex: lines = [label]
+        case .codex: lines = account.isPooledCodex ? ["\(label) · Codex pool"] : [label]
         case .google: lines = [account.covers.map { "\(label) · Google AI\n\($0)" } ?? "\(label) · Google AI"]
         case .claude: lines = [account.id == label ? label : "\(label) · \(account.id)"]
         }
@@ -798,9 +861,14 @@ final class AppModel {
 
     func performRoute(to account: String) async -> ActionResponse {
         if refusedInDemo() { return ActionResponse(ok: false, message: "Demo mode is active") }
-        let result = try? await Shell.run(teamclaudePath, ["switch", account], environment: toolEnvironment, timeout: 15)
+        guard proxy.up, let target = self.account(account), let name = target.switchName else {
+            let msg = "Choose a uniquely named account on the running proxy."
+            flash(msg)
+            return ActionResponse(ok: false, message: msg)
+        }
+        let result = try? await Shell.run(teamclaudePath, ["switch", name], environment: toolEnvironment, timeout: 15)
         let ok = result?.status == 0
-        let msg = ok ? "Routing new requests to \(identity(account).label)" : "Could not switch account"
+        let msg = ok ? "Preferred account set to \(identity(account).label)" : "Could not switch account"
         flash(msg)
         await refresh()
         return ActionResponse(ok: ok, message: msg, snapshot: makeCompanionSnapshot())
@@ -831,7 +899,7 @@ final class AppModel {
     func applyCodexReset() async {
         resetArmed = nil
         if refusedInDemo() { return }
-        guard resetPhase != .applying, let account = accounts.first(where: { $0.provider == .codex }),
+        guard resetPhase != .applying, let account = accounts.first(where: \.isDirectCodex),
               let resets = account.resets, Codex.locate(configured: config.codex) != nil else { return }
         // An attempt without a verdict is repeated as it was. Naming the next credit under a new key
         // could spend a second reset when the first request did go through.
@@ -845,7 +913,7 @@ final class AppModel {
         guard resetPhase != .applying else {
             return ActionResponse(ok: false, message: "A reset is already in progress")
         }
-        guard let account = accounts.first(where: { $0.provider == .codex }),
+        guard let account = accounts.first(where: \.isDirectCodex),
               let resets = account.resets,
               let path = Codex.locate(configured: config.codex) else {
             return ActionResponse(ok: false, message: "Codex account or binary unavailable")
@@ -998,6 +1066,7 @@ final class AppModel {
             } else {
                 Task { await loadCachedClaudeResets() }
             }
+            if codexReloadPending { Task { await retryCodexReload() } }
         } catch {
             proxyKeyError = "Could not save proxy key: \(error.localizedDescription)"
         }
@@ -1040,6 +1109,7 @@ final class AppModel {
     /// goes out again once the limit clears. An earlier reading stays until a new one arrives.
     @discardableResult
     func loadClaudeResets(_ account: String) -> Task<Void, Never>? {
+        guard self.account(account)?.canManageClaudeResets == true else { return nil }
         if demo {
             claudeResets[account] = DemoData.resets(now: Date())
             return nil
@@ -1125,6 +1195,9 @@ final class AppModel {
 
     func performClaudeReset(account: String, grantID: String) async -> ActionResponse {
         if refusedInDemo() { return ActionResponse(ok: false, message: "Demo mode is active") }
+        guard self.account(account)?.canManageClaudeResets == true else {
+            return ActionResponse(ok: false, message: "A Claude reset needs a uniquely named Claude subscription.")
+        }
         guard resetPhase != .applying else {
             return ActionResponse(ok: false, message: "A reset is already in progress")
         }
@@ -1201,6 +1274,9 @@ final class AppModel {
     }
 
     func fetchClaudeResetsRemote(_ account: String) async -> Result<ClaudeResetStatus, CompanionFailure> {
+        guard self.account(account)?.canManageClaudeResets == true else {
+            return .failure(CompanionFailure("A Claude reset needs a uniquely named Claude subscription."))
+        }
         if demo {
             guard let status = DemoData.resets(now: Date()) else {
                 return .failure(CompanionFailure("No demo resets available"))
@@ -1250,7 +1326,7 @@ final class AppModel {
     }
 
     func signInLabel(_ signIn: SignIn) -> String {
-        Alerts.signInTitle(signIn) { [unowned self] in identity($0).label }
+        Alerts.signInTitle(signIn, accounts: accounts) { [unowned self] in identity($0).label }
     }
 
     /// The site a sign-in happens on.
@@ -1269,6 +1345,25 @@ final class AppModel {
 
     /// Stands for the account a first sign-in adds, which has no name yet.
     static let newAccount = SignIn(holder: .teamclaude, account: "")
+    static let newCodexAccount = SignIn(holder: .teamclaudeCodex, account: "")
+
+    private func reloadCodexLogin(on snapshot: ProxySnapshot) async -> TeamClaudePool.ReloadResult {
+        await CodexRouting.reloadAfterLogin(config: config, proxy: snapshot,
+                                            automatic: automaticCodexPooling && configError == nil,
+                                            apiKey: effectiveProxyApiKey, environment: toolEnvironment)
+    }
+
+    func retryCodexReload() async {
+        guard !refusedInDemo(), codexReloadPending, proxy.up else { return }
+        let result = await reloadCodexLogin(on: proxy)
+        proxyAuthRequired = result == .authRequired
+        guard result == .ok else { flash("TeamClaude could not reload the Codex sign-in."); return }
+        codexReloadPending = false
+        clearReconnect()
+        while refreshing { try? await Task.sleep(for: .milliseconds(100)) }
+        await refresh(force: true)
+        flash("Reloaded TeamClaude sign-ins")
+    }
 
     /// TeamClaude is installed and has no account to route to.
     var needsAccount: Bool {
@@ -1282,8 +1377,7 @@ final class AppModel {
     /// Open the popover's view of a sign-in: its account, or the Sources tab for an account only the proxy has.
     func show(signIn id: String) {
         guard let signIn = signIns.first(where: { $0.id == id }) else { return }
-        if signIn.holder != .teamclaudeCodex,
-           let target = account(signIn.account) ?? accounts.first(where: { $0.signIn?.id == id }) {
+        if let target = accounts.first(where: { $0.signIn?.id == signIn.id }) {
             tab = .usage
             selectedAccount = target.id
         } else {
@@ -1349,13 +1443,14 @@ final class AppModel {
             await reconnectGoogle(signIn)
             return
         }
-        let adding = signIn.id == Self.newAccount.id
+        let adding = signIn == Self.newAccount || signIn == Self.newCodexAccount
+        let providerName = signIn.holder == .teamclaudeCodex ? "Codex" : "Claude"
         // A proxy that is down for want of an account has nothing to compare: its config says what was added.
         if adding, !proxy.up {
-            await addFirstAccount()
+            await addFirstAccount(signIn, providerName: providerName)
             return
         }
-        let label = adding ? "Claude account" : signInLabel(signIn)
+        let label = adding ? "\(providerName) account" : signInLabel(signIn)
         guard let executable = signIn.holder == .codex ? Codex.locate(configured: config.codex) : teamclaudePath else {
             reconnectSubject = signIn.id
             reconnectPhase = .failed("The Codex CLI was not found. Set \"codex\" in the config.")
@@ -1366,7 +1461,18 @@ final class AppModel {
         let succeeded = result?.status == 0
         // TeamClaude's Codex login saves the sign-in without telling the running proxy, so this app does.
         if succeeded, signIn.holder == .teamclaudeCodex, proxy.up {
-            _ = await TeamClaudePool.reload(dashboard: config.dashboard, port: proxy.port, apiKey: effectiveProxyApiKey)
+            let result = await reloadCodexLogin(on: proxy)
+            codexReloadPending = result != .ok
+            if result != .ok {
+                proxyAuthRequired = result == .authRequired
+                let message = proxyAuthRequired
+                    ? "Sign-in saved. Set the proxy key in Sources to reload TeamClaude."
+                    : "Sign-in saved. TeamClaude could not reload. Retry the reload in Sources."
+                reconnectPhase = .failed(message)
+                announce(label, message)
+                onChange?()
+                return
+            }
         }
         // A refresh already under way read the old state; wait for it, then read again.
         while refreshing { try? await Task.sleep(for: .milliseconds(100)) }
@@ -1447,8 +1553,7 @@ final class AppModel {
 
     /// The first account of a TeamClaude whose proxy is not up: the login saves it to the config, and only
     /// then can the proxy start.
-    private func addFirstAccount() async {
-        let signIn = Self.newAccount
+    private func addFirstAccount(_ signIn: SignIn, providerName: String) async {
         guard let result = await runLogin(signIn, executable: teamclaudePath) else { return }
         readTeamClaude()
         let count: Int? = TeamClaudeInstall.hasConfigFile() ? nil : 0
@@ -1457,7 +1562,7 @@ final class AppModel {
         guard count ?? (result?.status == 0 ? 1 : 0) > 0 else {
             let reason = loginFailure(result, unchanged: "the login finished, but no account was saved")
             reconnectPhase = .failed("Not added: \(reason).")
-            announce("Claude account", "Not added: \(reason).")
+            announce("\(providerName) account", "Not added: \(reason).")
             onChange?()
             return
         }
@@ -1467,10 +1572,10 @@ final class AppModel {
             try await startProxyService()
             setupPhase = .idle
             flash("Account added. TeamClaude is running.")
-            announce("Runout Bar", "The Claude account was added and TeamClaude is running. It starts at login.")
+            announce("Runout Bar", "The \(providerName) account was added and TeamClaude is running. It starts at login.")
         } catch {
             setupPhase = .failed(error.localizedDescription)
-            announce("Runout Bar", "The Claude account was added. \(error.localizedDescription)")
+            announce("Runout Bar", "The \(providerName) account was added. \(error.localizedDescription)")
         }
         onChange?()
     }
@@ -1728,7 +1833,14 @@ final class AppModel {
         }
     }
 
-    /// A setup state for snapshot rendering. `noAccounts` leaves the proxy running without a Claude account.
+    func showDirectCodexForSnapshot() {
+        guard readOnly, demo else { return }
+        accounts = DemoData.accounts(now: now, pooled: false)
+        proxy = DemoData.proxy(now: now, pooled: false)
+        codexRouting = .direct
+    }
+
+    /// A setup state for snapshot rendering. An empty proxy has no route yet.
     func showSetupForSnapshot(_ finding: TeamClaudeInstall.Finding, _ phase: SetupPhase, blocker: String? = nil,
                               noAccounts: Bool = false, elsewhere: Bool = false) {
         guard readOnly else { return }
@@ -1738,7 +1850,7 @@ final class AppModel {
         proxyElsewhere = elsewhere
         storedAccounts = noAccounts ? 0 : nil
         if noAccounts {
-            accounts.removeAll { $0.provider == .claude }
+            accounts.removeAll(where: \.usesTeamClaude)
             // A proxy with an empty pool is not running.
             proxy = .down("No accounts configured.")
         }
@@ -1796,7 +1908,7 @@ final class AppModel {
     func checkForUpdates(force: Bool) async {
         guard !teamClaudeDisabled else { return }
         if demo {
-            latestTeamClaude = "1.1.31"  // one release ahead, so the update card shows
+            latestTeamClaude = "1.1.35"  // one release ahead, so the update card shows
             updateCheckedAt = Date()
             onChange?()
             return

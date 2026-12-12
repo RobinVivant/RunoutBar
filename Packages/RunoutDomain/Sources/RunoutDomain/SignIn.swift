@@ -75,6 +75,12 @@ public struct SignIn: Identifiable, Codable, Sendable, Hashable {
 
     public var id: String { "\(holder.rawValue):\(account)" }
 
+    /// The same login name can belong to both a Claude and a Codex subscription.
+    public func accountID(in accounts: [AccountSnapshot]) -> String? {
+        guard holder == .teamclaudeCodex else { return account.isEmpty ? nil : account }
+        return accounts.first { $0.isPooledCodex && $0.signIn?.id == id }?.id
+    }
+
     /// A sign-in is announced this far ahead of its end, as TeamClaude's own log does.
     public static let warnAhead: TimeInterval = 5 * 86_400
     public static let urgentAhead: TimeInterval = 86_400

@@ -54,6 +54,7 @@ public struct Notice: Codable, Sendable, Hashable {
 public struct AlertState: Codable, Sendable, Hashable {
     public var tiers: [String: Tier] = [:]
     public var exhausted = false
+    public var codexExhausted: Bool?
     public var proxyUp: Bool?
     /// Consecutive failed status reads; one alone is not an outage.
     public var proxyFailures: Int?
@@ -81,7 +82,7 @@ public struct AlertState: Codable, Sendable, Hashable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case tiers, exhausted, proxyUp, proxyFailures, announcedUpdate, updateChecked, signIns,
+        case tiers, exhausted, codexExhausted, proxyUp, proxyFailures, announcedUpdate, updateChecked, signIns,
              billingAccounts, spendCappedAccounts, outOfCreditsAccounts,
              runwayStates, lowRemainingNotified, resetExpiryStages, subscriptionNotified,
              underUtilizedNotified, prepaidCreditStages, prepaidCycleStages
@@ -91,6 +92,7 @@ public struct AlertState: Codable, Sendable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         tiers = try c.decodeIfPresent([String: Tier].self, forKey: .tiers) ?? [:]
         exhausted = try c.decodeIfPresent(Bool.self, forKey: .exhausted) ?? false
+        codexExhausted = try c.decodeIfPresent(Bool.self, forKey: .codexExhausted)
         proxyUp = try c.decodeIfPresent(Bool.self, forKey: .proxyUp)
         proxyFailures = try c.decodeIfPresent(Int.self, forKey: .proxyFailures)
         announcedUpdate = try c.decodeIfPresent(String.self, forKey: .announcedUpdate)
@@ -145,7 +147,7 @@ public enum Alerts {
                 notices.append(Notice(title: name, body: "Limit reset. Available again.",
                                       category: .quotaTier, interruption: .passive, accountID: account.id))
             case (.full, .high):
-                let prefix = account.provider == .claude ? "Back in rotation." : "Available again."
+                let prefix = account.usesTeamClaude ? "Back in rotation." : "Available again."
                 notices.append(Notice(title: name,
                                       body: "\(prefix) \(top.title) at \(Int((top.used ?? 0).rounded()))%.",
                                       category: .quotaTier, interruption: .passive, accountID: account.id))
@@ -172,6 +174,22 @@ public enum Alerts {
                 }
             }
             state.exhausted = exhausted
+        }
+
+        if proxyUp {
+            let codex = accounts.filter(\.isPooledCodex)
+            let tiers = codex.map { $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) }
+            if tiers.isEmpty {
+                state.codexExhausted = nil
+            } else if tiers.allSatisfy({ $0 != nil }) {
+                let exhausted = tiers.allSatisfy { $0 == .full }
+                if exhausted, state.codexExhausted == false {
+                    notices.append(Notice(title: "No Codex capacity left",
+                                          body: "Every pooled Codex subscription is at its switch threshold.",
+                                          category: .poolExhausted, interruption: .timeSensitive))
+                }
+                state.codexExhausted = exhausted
+            }
         }
 
         // Extra-usage billing and spend-cap transitions on fresh Claude accounts.
@@ -263,8 +281,8 @@ public enum Alerts {
             stages[signIn.id] = stage
             guard !first, stage > old else { continue }
             let interruption: Notice.Interruption = stage == .lapsed ? .timeSensitive : .active
-            let acctID = signIn.holder == .teamclaudeCodex ? nil : signIn.account
-            notices.append(Notice(title: signInTitle(signIn, label: label), body: signInBody(signIn, now: now),
+            let acctID = signIn.accountID(in: accounts)
+            notices.append(Notice(title: signInTitle(signIn, accounts: accounts, label: label), body: signInBody(signIn, now: now),
                                   signIn: signIn.id, category: .signIn, interruption: interruption,
                                   accountID: acctID))
         }
@@ -625,9 +643,11 @@ public enum Alerts {
         state.prepaidCycleStages = nextCycleStages
     }
 
-    /// A Codex account in the proxy goes by its role: its name there says nothing next to the Codex row.
-    public static func signInTitle(_ signIn: SignIn, label: (String) -> String) -> String {
-        signIn.holder == .teamclaudeCodex ? "Codex in TeamClaude" : label(signIn.account)
+    public static func signInTitle(_ signIn: SignIn, accounts: [AccountSnapshot] = [],
+                                   label: (String) -> String) -> String {
+        guard signIn.holder == .teamclaudeCodex else { return label(signIn.account) }
+        guard let id = signIn.accountID(in: accounts) else { return "Codex in TeamClaude" }
+        return "Codex · \(label(id))"
     }
 
     static func signInBody(_ signIn: SignIn, now: Date) -> String {

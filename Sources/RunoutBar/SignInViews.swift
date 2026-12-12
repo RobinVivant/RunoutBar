@@ -91,7 +91,7 @@ struct ReconnectControl: View {
         let site: String = model.signInSite(signIn)
         let who: String = model.signInIdentity(signIn).map { " as \($0)" } ?? ""
         let command = signIn.commandLine(cli: model.cliCommandName)
-        if signIn.id == AppModel.newAccount.id {
+        if signIn == AppModel.newAccount || signIn == AppModel.newCodexAccount {
             return "Opens \(site) in the browser to sign in (\(command)).\n"
                 + "The account the browser is signed in to is added to the proxy."
         }

@@ -48,7 +48,7 @@ struct SetupBanner: View {
         } else {
             let detail: String = traces
                 ? "Files of another copy are on this Mac. Install it again, or set \"teamclaude\" in the config."
-                : "Runout Bar uses TeamClaude to pool and read Claude accounts."
+                : "Runout Bar uses TeamClaude to pool Claude and Codex accounts."
             row(symbol: "shippingbox.fill", color: .accentColor,
                 title: traces ? "TeamClaude was not found" : "TeamClaude is not installed", detail: detail) {
                 button("Install", tint: .accentColor) { await model.installTeamClaude() }
@@ -64,6 +64,15 @@ struct SetupBanner: View {
                 ReconnectControl(signIn: AppModel.newAccount, tint: .accentColor, prominent: true, title: "Add Account")
             }
             ReconnectStatus(signIn: AppModel.newAccount)
+            if !model.codexConfiguredDisabled {
+                Divider()
+                HStack {
+                    Text("Or start with a Codex subscription").font(.system(size: 11))
+                    Spacer()
+                    ReconnectControl(signIn: AppModel.newCodexAccount, title: "Add Codex")
+                }
+                ReconnectStatus(signIn: AppModel.newCodexAccount)
+            }
         }
         .padding(9)
         .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))

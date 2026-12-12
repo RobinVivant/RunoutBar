@@ -9,17 +9,14 @@
   <img src="https://img.shields.io/badge/iOS-26%2B-black?logo=apple" alt="iOS 26 or later">
 </p>
 
-Runout Bar is a macOS menu bar app and Liquid Glass iOS companion that shows Claude subscription
-usage from a local [TeamClaude](https://github.com/KarpelesLab/teamclaude) proxy alongside direct
-Codex rate limits and Google AI subscription quotas as grouped level bars, with work-week runway
-per capacity lane, a pace dashboard, Claude routing and extra-usage spend controls, API-key prepaid
-credits, banked resets, automated Tailscale Serve sync, iOS widgets, Live Activities, and direct
-APNs push alerts.
+Runout Bar tracks Claude, Codex and Google AI limits in your Mac menu bar and on your iPhone.
+It uses [TeamClaude](https://github.com/KarpelesLab/teamclaude) to rotate Claude and Codex
+subscriptions in separate pools. With just one Codex subscription, it reads the CLI directly.
 
 <p align="center">
   <img src="docs/screenshots/usage-dark.png" width="32%" align="top" alt="Usage tab: sessions, next limit wall, work-week runway across lanes, weekly pace chart and grouped account rows">
   <img src="docs/screenshots/detail-dark.png" width="32%" align="top" alt="Account view: 5-hour and weekly timelines, extra-usage spend and cap controls, banked resets and session details">
-  <img src="docs/screenshots/sources-dark.png" width="32%" align="top" alt="Sources tab: TeamClaude pooling proxy, Claude routing, extra-usage overview, updates, sign-ins and Direct CLIs">
+  <img src="docs/screenshots/sources-dark.png" width="32%" align="top" alt="Sources tab with the active Codex pool, Claude routing, sign-ins and direct CLIs">
 </p>
 
 The screenshots show the made-up accounts of [demo mode](#try-it-without-an-account).
@@ -28,9 +25,9 @@ The screenshots show the made-up accounts of [demo mode](#try-it-without-an-acco
 
 You need macOS 15 or later on Apple silicon. On a Mac without
 [TeamClaude](https://github.com/KarpelesLab/teamclaude), the app installs it on its first launch
-to pool Claude accounts, which needs Node.js 20 or later (`brew install node`); a TeamClaude you
-already have is used as it is, or set `"teamclaude": ""` in `~/.config/runout-bar/config.json` to
-disable TeamClaude when only tracking Codex or Google AI. The Codex and
+to pool Claude and Codex accounts. This needs Node.js 20 or later (`brew install node`).
+Runout Bar uses an existing installation when available. Set `"teamclaude": ""` in
+`~/.config/runout-bar/config.json` to track direct CLIs only. The Codex and
 [Antigravity](https://antigravity.google) (`agy`) CLIs are optional.
 
 ```bash
@@ -42,12 +39,27 @@ its signature, copies `Runout Bar.app` to `~/Applications` and opens it. Grouped
 in the menu bar; click them for the dashboard. The first launch from an Applications folder
 turns on Open at Login. Run the same line again to update.
 
-After a first TeamClaude install the popover shows **Add Account**, which opens claude.ai to sign
-in. The proxy starts once it has that account, and again at every login. Claude Code then runs
+After a first TeamClaude install, choose **Add Account** for Claude or **Add Codex** for a
+ChatGPT subscription. The proxy starts with the first account and at every login. Claude Code runs
 through it with `~/.local/bin/teamclaude run`.
 
 Version 1.0 was called Usage Bar. The same line updates it: it removes `Usage Bar.app`, and the
 first launch of Runout Bar moves your config, history and settings to the new names.
+
+### Automatic Codex pooling
+
+Open **Sources > Codex pool > Add Codex** and sign in to a second ChatGPT subscription you own.
+The same flow works from Terminal with `teamclaude login --codex`. The separate `codex login`
+doesn't count toward the pool. TeamClaude describes
+[Codex support as experimental](https://github.com/KarpelesLab/teamclaude/blob/master/docs/accounts.md#codex-accounts-experimental).
+
+**Automatic** is on by default. When the local proxy reports at least two enabled Codex
+subscriptions, look for **active** in Sources and start a new `codex` session as usual.
+Usage shows each account and one combined Codex runway. Running sessions keep their provider.
+
+Runout Bar restores the previous default when fewer than two subscriptions remain or you turn
+off **Automatic**. It leaves custom providers and endpoints alone. See
+[Codex pooling](docs/codex-pooling.md) for private key storage, troubleshooting and removal.
 
 ### Download by hand
 
@@ -94,10 +106,10 @@ swift run RunoutBar --demo
 - **Menu bar** <img src="docs/screenshots/menubar.png" height="20" alt="Grouped level bars with a pool rail and earliest short lane in the menu bar">:
   one level bar per account grouped by source (with a pool rail under multi-account TeamClaude bars),
   or a single bar per capacity lane in **Per lane (compact)** mode. Bars turn orange at 90% or while
-  serving on paid extra usage, red at the account's limit (`98%` by default for pooled Claude
+  serving on paid extra usage, red at the account's limit (`98%` by default for pooled Claude and Codex
   accounts, honoring per-account/per-window switch thresholds, and `100%` for direct Codex and
-  Google AI CLIs), and grey when stale. A dot marks the account that TeamClaude routes new Claude
-  requests to, and a warning triangle means an active source failed or a sign-in lapsed. Beside the
+  Google AI CLIs), and grey when stale. A dot marks the route in each pool.
+  A warning triangle means a source or sign-in needs attention. Beside the
   bars, **Menu bar run-out** shows active extra-usage spend (`Cl $18` / `Cl paid`) when billing, the
   earliest active lane projected to run short (such as `G Wed 09:33`), or a green `✓` when every
   active lane lasts past the work week (`Earliest active lane`, `Claude pool only`, or `Off` in
@@ -107,30 +119,26 @@ swift run RunoutBar --demo
   comparing every capacity lane (`Claude` pool, `Codex`, `Gemini`, `Claude and GPT`) against Friday
   19:00 with weekly headroom and pace ratio (`0.6×`, `1.2×`). Click any lane row for its pace,
   budget, paid-fallback status and account breakdown. Below sit banked resets, a **Weekly pace**
-  chart (`All | Claude | Direct`) where pooled handoffs stay calm while real walls highlight in
-  amber, and account rows grouped by source (`Anthropic · TeamClaude Pool`, `OpenAI · Codex`,
+  chart (`All | Pooled | Direct`) where pooled handoffs stay calm while real walls highlight in
+  amber, and account rows grouped by source (`Anthropic · TeamClaude Pool`, pooled or direct Codex,
   `Google AI · Antigravity`), with pills for extra usage (`credits`, `credits off`, `billing`,
   `cap hit`, `out of credits`) and prepaid API-key credits (`API key`). Click any row for its window timelines,
   work-week runway, extra-usage controls, banked resets, models and details.
-- **Activity tab**: weekly usage over 6 hours, 24 hours or 7 days (`All | Claude | Direct`), burn
+- **Activity tab** shows weekly usage over 6 hours, 24 hours or 7 days (`All | Pooled | Direct`), burn
   totals (`+X% in 24 h`) and extra-usage spend on every account card, and TeamClaude proxy token
   breakdown.
 - **Pointer**: point at a chart for the reading at that time, and at a figure for what it is made
   of. Whatever lights up under the pointer acts on a click: a line in the pace chart, a stat tile,
   a legend entry or an activity card opens its account or tab, and the footer opens the Sources tab.
-- **Sources tab**: TeamClaude proxy status, updates, Claude routing (`teamclaude switch`), usage
-  check interval (`teamclaude probe`), extra-usage & credits overview, ~30-day Claude OAuth
-  sign-ins and proxy health, followed by **Direct CLIs** (`OpenAI Codex` and `Google AI`) with
-  their polling cadences and sign-ins.
+- **Sources** shows proxy health, updates, Claude and Codex routing, the usage check interval,
+  extra usage, credits and sign-ins. **Direct CLIs** includes Codex when it runs outside the pool.
 - **Sign-ins**: a banner with a **Reconnect** (or **Sign In**) button from 5 days before a Claude
   account's sign-in ends, and when a provider refuses a Claude, Codex or Google AI sign-in. The
   account's row and detail view say how long it has left.
-- **Notifications**: an account passes 90%, reaches its limit or comes back; every Claude account
-  is full (naming any armed paid extra-usage fallback); an account starts or stops billing extra
-  usage, reaches its spend cap, or runs out of credits; a sign-in is 5 days or 24 hours from its end, has expired or was
-  refused; the proxy stops responding (two failed reads in a row) or recovers; a new TeamClaude
-  release is out (once per version). Restarts started from the app do not notify. Click a sign-in
-  notification to open that sign-in in the popover.
+- **Notifications** cover quota changes, a full Claude or Codex pool, extra-usage billing, spend
+  caps and empty credits. Runout Bar also warns of expiring or refused sign-ins, proxy outages
+  after two failed reads, recovery and new TeamClaude releases. Restarts started from the app
+  stay quiet. Click a sign-in notification to open that sign-in in the popover.
 
 Pace uses the proxy's own forecast when it has one, then the rate measured over the last
 30 minutes, then the average since the window began.
@@ -161,7 +169,7 @@ The iOS screenshots show the built-in [demo mode](#try-it-without-an-account) (`
   extra usage or when work-week runway turns critical.
 - **Remote controls**: switch TeamClaude routing, toggle `allowExtraUsage` / set monthly `maxSpend`
   caps, restart the TeamClaude proxy, edit manual renewal/cancellation subscription dates, and spend
-  banked Codex or Claude resets gated behind Face ID + confirmation + idempotency keys.
+  banked direct Codex or Claude resets with Face ID and confirmation. Pooled Codex resets are read-only.
 - **Direct APNs & local expiry alerts**: configure your own Apple Developer APNs `.p8` key on your
   Mac for direct HTTP/2 push delivery (`low remaining %`, work-week runway, under-utilization
   nudges, prepaid credit balance, subscription renewals/cancellations, banked reset expiry, sign-in
@@ -193,7 +201,7 @@ The iOS screenshots show the built-in [demo mode](#try-it-without-an-account) (`
 ## How it works
 
 - **Work-week runway**: projects when each capacity lane reaches its limit (`98%` switch threshold
-  for the pooled Claude accounts, `100%` for direct Codex and Google AI buckets) over work hours
+  for pooled Claude and Codex accounts, `100%` for direct Codex and Google AI buckets) over work hours
   only, using recency-weighted pace over the last two workdays so mid-week switches between models
   show promptly. See [docs/pool-run-out.md](docs/pool-run-out.md).
 - **Extra usage & API credits**: when a Claude subscription has Anthropic extra usage (overage or
@@ -205,9 +213,9 @@ The iOS screenshots show the built-in [demo mode](#try-it-without-an-account) (`
   clear a monthly `maxSpend` cap, and reload TeamClaude live after confirming. Anthropic API-key
   accounts (`type: "apikey"`) are kept separate from the subscription runway and show their
   `accounts[].credit` balance and cycle renewal.
-- **Banked resets**: a banked reset clears an account's limits before their own reset. The app
-  lists them for Claude and Codex accounts and spends one when you confirm; a spend cannot be
-  undone. Its calls to Anthropic go through one queue that waits out rate limits and shows the
+- **Banked resets** clear an account's limits early. You can spend a Claude or direct Codex
+  reset after confirmation. A spend cannot be undone. Pooled Codex counts are read-only.
+  Calls to Anthropic go through one queue that waits out rate limits and shows the
   wait. See [docs/banked-resets.md](docs/banked-resets.md).
 - **Sign-ins**: a Claude sign-in ends a fixed time after its login, about 30 days, and the
   account then leaves rotation and its readings stop. TeamClaude reports the end date, and the
@@ -248,9 +256,9 @@ starter file from the current accounts:
 }
 ```
 
-Account keys are TeamClaude account names; `openai` is the Codex login, and `google.<group>` is a
-Google AI quota group (such as `google.gemini` and `google.claude-and-gpt`). Choose **Reload
-Accounts** after editing.
+Use the TeamClaude account name for Claude, `codex:<name>` for pooled Codex (for example
+`codex:studio@example.com`), `openai` for direct Codex and `google.<group>` for a Google AI quota
+group. Choose **Reload Accounts** after editing.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
@@ -265,7 +273,7 @@ Accounts** after editing.
 | `proxyLog` | `~/Library/Logs/teamclaude.log` | Log opened by the Log button (falls back to the active LaunchAgent log or `~/Library/Logs/teamrouter.log`) |
 | `dashboard` | `http://127.0.0.1:3456/teamclaude/dashboard` | Dashboard URL and control-route origin (supports `/teamrouter/...` too) |
 | `proxyApiKey` | Unset | Optional `x-api-key` for `/teamclaude/resets*` and `/teamclaude/reload` when `proxy.trustLoopback` is `false` or remote (overrides `~/.config/runout-bar/proxy-key` only when that file is absent) |
-| `codex` | Searched in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` | Codex CLI; `""` hides the Codex row |
+| `codex` | Searched in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` | Codex CLI path. Set `""` to hide Codex and turn off automatic pooling |
 | `agy` | Searched in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` | Antigravity CLI; `""` hides the Google AI rows |
 | `workWeek` | `{"days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "start": "09:00", "end": "19:00"}` | Work days and hours for the work-week runway; the last day's `end` is the target |
 
@@ -281,20 +289,23 @@ notifications, and Open at Login.
 ## What it reads and sends
 
 - `teamclaude status --json` every 60 seconds. The CLI adds the proxy key itself.
-- `codex app-server` (`account/rateLimits/read`) about every 2 minutes, and
-  `account/rateLimitResetCredit/consume` when you spend a Codex reset.
+- For direct Codex, `codex app-server` reads `account/rateLimits/read` about every 2 minutes and
+  calls `account/rateLimitResetCredit/consume` when you confirm a reset.
+- For automatic routing, Runout Bar checks the saved and live subscription counts and uses
+  `config/read` and `config/batchWrite` to manage the [local Codex provider](docs/codex-pooling.md).
+  A protected local proxy gets a dedicated inference-only key in private Codex settings.
 - `agy -p "/usage" --output-format json` about every 5 minutes when the Antigravity CLI is
   installed. It is a read-only command: no model runs, the CLI holds the Google sign-in, and this
   app never sees a credential. It also reads Antigravity's local `conversation_summaries.db`
   stores (read-only run status and timestamps only) for Google AI session counts.
 - `teamclaude login`, `codex login` or `agy acp --stdio` (`authenticate`), only when you choose
-  Sign In or Reconnect. The command opens the provider's sign-in page in the browser and saves the
-  new sign-in itself; the app reads neither the page nor the tokens.
+  Add Account, Add Codex, Sign In or Reconnect. The command opens the provider's sign-in page
+  in the browser and saves the new sign-in itself.
 - `npm install`, once, on a Mac that has no TeamClaude, and when you choose Install.
   `teamclaude service install` follows once TeamClaude has an account, when no LaunchAgent starts
   it yet.
 - The npm registry, for the latest release of the installed proxy package (`teamrouter` or
-  `@karpeleslab/teamclaude`). This is the app's only network call of its own.
+  `@karpeleslab/teamclaude`).
 - The running proxy's control routes (`GET /teamclaude/resets`, `POST /teamclaude/resets/read`,
   `POST /teamclaude/resets/redeem`, and `POST /teamclaude/reload`; or `/teamrouter/...`), using
   `~/.config/runout-bar/proxy-key` (`0600`) or `proxyApiKey` in `config.json`. If a local proxy
@@ -320,7 +331,8 @@ notifications, and Open at Login.
 
 There is no telemetry. [SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
-To remove the app, choose Quit in its right-click menu, then delete
+Before removing the app, turn off **Sources > Codex pool > Automatic** and wait for Runout Bar
+to restore your Codex settings. Choose Quit in its right-click menu, then delete
 `~/Applications/Runout Bar.app`, `~/Library/Application Support/RunoutBar` and
 `~/.config/runout-bar`. To remove a TeamClaude that the app installed, run
 `~/.local/bin/teamclaude service uninstall`, then delete `~/.local/share/teamclaude` and

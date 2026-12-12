@@ -36,7 +36,8 @@ left alone, and the install stops there.
 A new TeamClaude has no account, and its proxy exits as it starts while it has none, so the app
 does not start it yet. **Add Account** runs `teamclaude login --oauth` (or `teamrouter login --oauth`
 once installed under `teamrouter`), which opens claude.ai in the browser and adds the account signed
-in there. The app then runs:
+in there. **Add Codex** runs `teamclaude login --codex` for a ChatGPT subscription. The app starts
+the proxy after the first successful login.
 
 ```bash
 ~/.local/bin/teamclaude service install
@@ -47,9 +48,8 @@ now and at every login. The app waits up to 45 seconds for the proxy to answer. 
 LaunchAgent is already there, the app skips the command and waits for the proxy, which launchd
 starts again by itself.
 
-While the proxy does not answer and no config file (`teamrouter.json` / `teamclaude.json`) exists yet,
-the app prompts **Add Account** instead of restarting an empty proxy. It never reads or parses the
-config file.
+If the proxy is down and there is no config file (`teamrouter.json` or `teamclaude.json`), the
+app offers **Add Account** and **Add Codex**. This first-launch check only tests for the file.
 
 When TeamClaude is installed with a config file but has no LaunchAgent and does not answer, the
 popover offers **Start at Login**, which runs `teamclaude service install`. The app never runs
@@ -83,4 +83,6 @@ command**, which copies `teamrouter update` or `teamclaude update` to match the 
 
 After a Codex login (`teamclaude login --codex` / `teamrouter login --codex`), the app calls
 `POST /teamclaude/reload` (or `/teamrouter/reload`) on the running proxy so it picks up the new
-sign-in immediately. A Claude login reloads automatically.
+sign-in immediately. With [automatic Codex pooling](codex-pooling.md) on, the regular refresh
+also checks for a change in the subscription count after a terminal login.
+A Claude login reloads automatically.

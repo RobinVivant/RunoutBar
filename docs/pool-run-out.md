@@ -13,8 +13,11 @@ Each fungible quota tank is projected as its own lane:
   per-account and per-window overrides). A single account reaching its threshold while another
   Claude account has headroom is a routine rotation, not a hard stop; if an account has paid extra
   usage armed, Runout Bar distinguishes paid fallback and live billing from a hard stop.
-- **Direct CLIs (`Codex`, `Gemini`, `Claude and GPT`)**: each independent quota bucket runs on its
-  own lane and reaches a hard stop at `100%`.
+- **[Codex pool](codex-pooling.md)** combines the weekly windows of two or more enabled Codex
+  subscriptions when automatic pooling is on. The proxy's switch thresholds apply here too.
+  Only another Codex subscription can take over when one reaches its limit.
+- **Direct CLIs** each have an independent lane with a hard stop at `100%`. These include the
+  single direct Codex login when pooling is off and the Google AI quota groups.
 
 The target is the end of the work week, Friday `19:00` by default; once it passes, the target is
 next Friday.

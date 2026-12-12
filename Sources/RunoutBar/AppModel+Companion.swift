@@ -489,13 +489,16 @@ private final class CompanionBridge: CompanionServerDelegate, @unchecked Sendabl
 
     func spendReset(_ request: SpendResetRequest) async -> ActionResponse {
         guard let model else { return ActionResponse(ok: false, message: "Runout Bar is shutting down") }
-        let isCodex = await MainActor.run {
-            model.account(request.account)?.provider == .codex || request.account == AppConfig.codexKey
+        guard let account = await model.account(request.account) else {
+            return ActionResponse(ok: false, message: "Account is no longer available. Refresh and try again.")
         }
-        if isCodex {
+        if account.isPooledCodex {
+            return ActionResponse(ok: false, message: "Use TeamClaude to spend this Codex account's reset.")
+        }
+        if account.isDirectCodex {
             return await model.performCodexReset(creditID: request.grantID, idempotencyKey: request.idempotencyKey)
         }
-        guard let grantID = request.grantID, !grantID.isEmpty else {
+        guard account.provider == .claude, let grantID = request.grantID, !grantID.isEmpty else {
             return ActionResponse(ok: false, message: "Missing Claude reset grant ID")
         }
         return await model.performClaudeReset(account: request.account, grantID: grantID)

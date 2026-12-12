@@ -26,8 +26,7 @@ public enum LocalExpiryScheduler {
         if preferences.signInExpiryAlerts {
             for signIn in snapshot.signIns {
                 guard let expiresAt = signIn.expiresAt, expiresAt > now else { continue }
-                let acctLabel = snapshot.identity(for: signIn.account).label
-                let title = Alerts.signInTitle(signIn) { snapshot.identity(for: $0).label }
+                let title = Alerts.signInTitle(signIn, accounts: snapshot.accounts) { snapshot.identity(for: $0).label }
                 let intervals: [(String, TimeInterval, Bool, String)] = [
                     ("3d", -3 * 86_400, false, "\(title) expires in 3 days."),
                     ("24h", -86_400, true, "\(title) expires in 24 hours."),
@@ -38,10 +37,10 @@ public enum LocalExpiryScheduler {
                     guard fireDate > now else { continue }
                     candidates.append((
                         id: "\(identifierPrefix)signin.\(sanitized(signIn.id)).\(suffix)",
-                        title: "\(acctLabel) sign-in",
+                        title: "\(title) sign-in",
                         body: body,
                         date: fireDate,
-                        accountID: signIn.account.isEmpty ? nil : signIn.account,
+                        accountID: signIn.accountID(in: snapshot.accounts),
                         timeSensitive: sensitive
                     ))
                 }

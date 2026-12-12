@@ -159,7 +159,12 @@ public enum TeamClaudeExtraUsageConfig {
         guard let configPath = candidates.first(where: { fileManager.fileExists(atPath: $0) }) else {
             throw EditError.configNotFound
         }
-        let resolvedURL = URL(fileURLWithPath: configPath).resolvingSymlinksInPath()
+        let file = URL(fileURLWithPath: configPath)
+        guard let lock = try? TeamClaudeConfigLock(file) else {
+            throw EditError.writeFailed("TeamClaude config is busy. Try again.")
+        }
+        defer { lock.release() }
+        let resolvedURL = file.resolvingSymlinksInPath()
         guard let data = fileManager.contents(atPath: resolvedURL.path),
               var root = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
               var accounts = root["accounts"] as? [[String: Any]] else {

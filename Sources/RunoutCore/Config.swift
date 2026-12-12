@@ -72,26 +72,15 @@ public struct AppConfig: Codable, Sendable {
     /// True when TeamClaude is explicitly opted out via `"teamclaude": ""` in config.json.
     public var teamClaudeDisabled: Bool { teamclaude.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    public var codexDisabled: Bool { codex?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true }
+
     public func noFiveHourLimit(_ account: String) -> Bool { accounts[account]?.noFiveHourLimit == true }
 
     /// `title` is the name the account's source gives it, for an account whose id is not one to show.
     public func identity(for account: String, provider: Provider, index: Int, title: String? = nil) -> AccountIdentity {
         let style = accounts[account]
-        let fallbackLabel: String, fallbackSymbol: String
-        switch provider {
-        case .codex: (fallbackLabel, fallbackSymbol) = ("Codex", "terminal")
-        case .google: (fallbackLabel, fallbackSymbol) = (title ?? "Google AI", "sparkle")
-        case .claude:
-            fallbackLabel = title ?? String(account.split(separator: "@").first ?? Substring(account))
-            fallbackSymbol = "person.crop.circle"
-        }
-        let label = style?.label ?? fallbackLabel
-        return AccountIdentity(
-            letter: style?.letter ?? String(label.prefix(1)).uppercased(),
-            label: label,
-            symbol: style?.symbol ?? fallbackSymbol,
-            color: style?.color ?? Self.palette[index % Self.palette.count]
-        )
+        return AccountDefaults.fallbackIdentity(for: account, provider: provider, index: index,
+                                                title: title, style: style)
     }
 
     /// Accounts in display order: configured order first, then the rest as given.
