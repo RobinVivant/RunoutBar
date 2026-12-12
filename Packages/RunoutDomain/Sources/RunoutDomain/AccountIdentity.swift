@@ -39,6 +39,8 @@ public struct AccountIdentity: Codable, Sendable, Hashable {
 
 public enum AccountDefaults {
     public static let codexKey = "openai"
+    /// Proxy account names can match a Claude login or the direct CLI's "openai" key.
+    public static let codexPoolPrefix = "codex:"
     public static let googleKey = "google"
     public static let palette = ["#0a84ff", "#bf5af2", "#30d1b2", "#ff6482", "#e09f00", "#64d2ff", "#ff9f0a"]
 
@@ -46,7 +48,7 @@ public enum AccountDefaults {
                                         title: String? = nil, style: AccountStyle? = nil) -> AccountIdentity {
         let fallbackLabel: String, fallbackSymbol: String
         switch provider {
-        case .codex: (fallbackLabel, fallbackSymbol) = ("Codex", "terminal")
+        case .codex: (fallbackLabel, fallbackSymbol) = (title ?? "Codex", "terminal")
         case .google: (fallbackLabel, fallbackSymbol) = (title ?? "Google AI", "sparkle")
         case .claude:
             fallbackLabel = title ?? String(account.split(separator: "@").first ?? Substring(account))

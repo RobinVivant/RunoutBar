@@ -85,7 +85,7 @@ public struct CompanionSnapshot: Codable, Sendable, Equatable {
         if let known = identities[accountID] { return known }
         let acct = accounts.first { $0.id == accountID }
         let provider: Provider = acct?.provider
-            ?? (accountID == AccountDefaults.codexKey ? .codex
+            ?? (accountID == AccountDefaults.codexKey || accountID.hasPrefix(AccountDefaults.codexPoolPrefix) ? .codex
                 : (accountID == AccountDefaults.googleKey || accountID.hasPrefix("\(AccountDefaults.googleKey).")
                    ? .google : .claude))
         return AccountDefaults.fallbackIdentity(for: accountID, provider: provider, index: index, title: acct?.title)
@@ -246,7 +246,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         let accountSummaries: [WidgetAccountSummary] = snapshot.accounts.enumerated().map { idx, acct in
             let id = snapshot.identity(for: acct.id, index: idx)
             let stale = acct.isStale(at: now)
-            let live = !stale && (acct.provider != .claude || snapshot.proxy.up)
+            let live = !stale && (!acct.usesTeamClaude || snapshot.proxy.up)
             let session = acct.window("5h")
             let weekly = acct.weekly
             let signInUrgent = (acct.signIn?.stage(at: now) ?? .ok) >= .urgent
@@ -282,10 +282,12 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
             let spend = liveBilling.extraUsageInfo?.compactSpendSummary
             warningText = spend.map { "Billing \(label) · \($0)" } ?? "Billing \(label)"
         } else if let urgentSignIn {
-            let label = snapshot.identity(for: urgentSignIn.account).label
+            let label = Alerts.signInTitle(urgentSignIn, accounts: snapshot.accounts) { snapshot.identity(for: $0).label }
             warningText = "\(label): \(urgentSignIn.headline(now: now))"
         } else if summary.exhausted {
             warningText = "Claude pool spent"
+        } else if lanes.contains(where: { $0.provider == .codex && $0.kind.isPooled && $0.isExhausted(at: now) }) {
+            warningText = "Codex pool spent"
         }
 
         return WidgetSnapshot(

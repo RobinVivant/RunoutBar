@@ -416,7 +416,7 @@ public struct TokenTotals: Codable, Sendable, Hashable {
 }
 
 public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
-    /// TeamClaude account name, "openai" for the Codex login, or "google.<group>" for a Google AI quota group.
+    /// Claude name, "codex:<name>" for a pooled Codex login, "openai" for direct Codex, or "google.<group>".
     public var id: String
     public var provider: Provider
     /// Subscription (OAuth) vs metered API-key account.
@@ -434,6 +434,8 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
     public var blocked = false
     public var sessionNote: SessionWindowNote?
     public var routing = false
+    /// TeamClaude's switch command accepts a name, without a provider or an index.
+    public var ambiguousRoute = false
     public var sessions = 0
     public var knownSessions = 0
     public var unavailable: String?
@@ -467,7 +469,7 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, provider, kind, title, covers, windows, fetchedAt, staleAfter, error, warning,
-             blocked, sessionNote, routing, sessions, knownSessions, unavailable, status,
+             blocked, sessionNote, routing, ambiguousRoute, sessions, knownSessions, unavailable, status,
              switchThreshold, windowThresholds, extraUsageInfo, extraUsage, spend, credit, resets,
              recentRequests, totalRequests, lastUsed, tokens, recentModels, plan, signIn
     }
@@ -487,6 +489,7 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
         blocked = try c.decodeIfPresent(Bool.self, forKey: .blocked) ?? false
         sessionNote = try c.decodeIfPresent(SessionWindowNote.self, forKey: .sessionNote)
         routing = try c.decodeIfPresent(Bool.self, forKey: .routing) ?? false
+        ambiguousRoute = try c.decodeIfPresent(Bool.self, forKey: .ambiguousRoute) ?? false
         sessions = try c.decodeIfPresent(Int.self, forKey: .sessions) ?? 0
         knownSessions = try c.decodeIfPresent(Int.self, forKey: .knownSessions) ?? 0
         unavailable = try c.decodeIfPresent(String.self, forKey: .unavailable)
@@ -515,20 +518,34 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
 
     public var isApiKey: Bool { kind == .apiKey }
 
+    public var isDirectCodex: Bool { provider == .codex && id == AccountDefaults.codexKey }
+    public var isPooledCodex: Bool { provider == .codex && id.hasPrefix(AccountDefaults.codexPoolPrefix) }
+    public var usesTeamClaude: Bool { provider == .claude || isPooledCodex }
+    /// Reads and claims use TeamClaude's name-only control API, just like manual switches.
+    public var canManageClaudeResets: Bool { provider == .claude && !isApiKey && !ambiguousRoute }
+
+    /// Only pass a name reported by the proxy to its CLI. A duplicate could move the other provider instead.
+    public var switchName: String? {
+        guard usesTeamClaude, !ambiguousRoute else { return nil }
+        let name = isPooledCodex ? signIn?.account : id
+        guard let name, !name.isEmpty, !name.hasPrefix("-") else { return nil }
+        return name
+    }
+
     public func window(_ id: String) -> LimitWindow? { windows.first { $0.id == id } }
 
     /// The weekly window the pace chart and menu bar use.
     public var weekly: LimitWindow? { window("7d") ?? windows.first(where: \.isWeekly) }
 
     /// The utilization percentage at which this account stops serving requests:
-    /// TeamClaude's per-account or fleet switch threshold for pooled Claude accounts, and 100% for direct CLIs.
+    /// TeamClaude's per-account or fleet switch threshold for pooled accounts, and 100% for direct CLIs.
     public func effectiveThreshold(proxyThreshold: Double = Levels.full) -> Double {
-        provider == .claude ? (switchThreshold ?? proxyThreshold) : 100
+        usesTeamClaude ? (switchThreshold ?? proxyThreshold) : 100
     }
 
     /// Threshold for a specific window id (e.g. "5h", "7d", "7d.fable"), honoring per-bucket overrides.
     public func effectiveThreshold(for windowID: String, proxyThreshold: Double = Levels.full) -> Double {
-        guard provider == .claude else { return 100 }
+        guard usesTeamClaude else { return 100 }
         return windowThresholds[windowID] ?? switchThreshold ?? proxyThreshold
     }
 

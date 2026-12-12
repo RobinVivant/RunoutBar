@@ -28,6 +28,7 @@ struct AccountDetailView: View {
                     Badge(identity: identity, size: 34)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(identity.label).font(.system(size: 16, weight: .bold))
+                            .lineLimit(1).truncationMode(.middle).help(identity.label)
                         if account.provider == .claude {
                             Button { model.copy(account.id) } label: {
                                 Text(caption(account)).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
@@ -53,7 +54,7 @@ struct AccountDetailView: View {
                         let since = account.fetchedAt.map { " since \(Format.time($0))" } ?? ""
                         Callout(symbol: "exclamationmark.triangle.fill", color: Palette.amber,
                                 text: "No fresh reading\(since). \(account.error ?? "")")
-                    } else if account.provider == .claude, !model.proxy.up {
+                    } else if account.usesTeamClaude, !model.proxy.up {
                         Callout(symbol: "exclamationmark.triangle.fill", color: Palette.amber,
                                 text: "TeamClaude proxy is offline; live routing and billing status unavailable.")
                     }
@@ -99,7 +100,7 @@ struct AccountDetailView: View {
                     }
                 }
 
-                if account.provider != .claude, let entry = model.laneRunOut(for: account.id), let r = entry.runOut {
+                if !account.usesTeamClaude, let entry = model.laneRunOut(for: account.id), let r = entry.runOut {
                     directRunwayCard(entry: entry, runOut: r)
                 }
 
@@ -126,7 +127,7 @@ struct AccountDetailView: View {
 
                 if let covers = account.covers { modelsCard(covers) }
 
-                if account.provider == .claude || model.googleActiveSessions > 0 || model.googleKnownSessions > 0
+                if account.usesTeamClaude || model.googleActiveSessions > 0 || model.googleKnownSessions > 0
                     || !account.recentModels.isEmpty || account.signIn != nil {
                     facts(account)
                 }
@@ -142,6 +143,9 @@ struct AccountDetailView: View {
     private func caption(_ account: AccountSnapshot) -> String {
         switch account.provider {
         case .codex:
+            if account.isPooledCodex {
+                return ["Codex pool", account.plan].compactMap { $0 }.joined(separator: " · ")
+            }
             return ["OpenAI · Direct CLI", account.plan].compactMap { $0 }.joined(separator: " · ")
         case .google:
             return "Google AI · Direct (Antigravity)"
@@ -200,14 +204,16 @@ struct AccountDetailView: View {
 
     @ViewBuilder
     private func routingControl(_ account: AccountSnapshot) -> some View {
-        if account.provider == .claude, model.proxy.up {
+        if account.usesTeamClaude, model.proxy.up {
             if account.routing {
                 Pill(text: "Routing here", color: Palette.ok, symbol: "checkmark")
             } else {
                 Button("Route here") { Task { await model.route(to: account.id) } }
                     .buttonStyle(ActionButtonStyle(prominent: true))
                     .fixedSize()
-                    .help("Make the proxy prefer this account for new Claude requests")
+                    .disabled(account.switchName == nil)
+                    .help(account.switchName == nil ? "TeamClaude needs a unique account name to switch."
+                            : "Prefer this account for new requests in its pool")
             }
         }
     }
@@ -215,7 +221,7 @@ struct AccountDetailView: View {
     private func facts(_ account: AccountSnapshot) -> some View {
         Card {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                if account.provider == .claude {
+                if account.usesTeamClaude {
                     fact("person.2", "Sessions", "\(account.sessions) active · \(account.knownSessions) known")
                     fact("arrow.left.arrow.right", "Requests", "\(account.recentRequests) recent · \(account.totalRequests) total")
                     if let tokens = account.tokens, tokens.total > 0 {
@@ -235,7 +241,7 @@ struct AccountDetailView: View {
                 if account.provider == .claude, !shouldShowExtraUsageCard(account), let extra = account.extraUsage {
                     fact("creditcard", "Extra usage", (extra ? "On" : "Off") + (account.spend.map { " · \($0)" } ?? ""))
                 }
-                if account.provider == .claude, let summary = switchThresholdSummary(account) {
+                if account.usesTeamClaude, let summary = switchThresholdSummary(account) {
                     fact("slider.horizontal.3", "Switch at", summary)
                 }
                 if let signIn = account.signIn {
@@ -339,7 +345,7 @@ struct WindowCard: View {
         let stale = account.isStale(at: model.now)
         let pace = model.pace(account, window)
         let color = Color(hex: identity.color)
-        let isPoolSwitch = pace?.fullAt != nil && account.provider == .claude
+        let isPoolSwitch = pace?.fullAt != nil && account.usesTeamClaude
             && (model.lane(for: account.id)?.hasHeadroom(excluding: account.id, at: model.now) ?? false)
         Card {
             VStack(alignment: .leading, spacing: 6) {

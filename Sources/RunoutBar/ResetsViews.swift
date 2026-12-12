@@ -95,8 +95,14 @@ struct ResetsCard: View {
                         .monospacedDigit()
                     }
                 }
-                if account.provider == .codex {
+                if account.isPooledCodex {
+                    Text("Managed by TeamClaude. Use its Resets panel to spend a credit on this account.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if account.isDirectCodex {
                     codexBody
+                } else if account.ambiguousRoute {
+                    Text("TeamClaude needs a unique account name to read or spend a reset here.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
                     claudeBody
                 }

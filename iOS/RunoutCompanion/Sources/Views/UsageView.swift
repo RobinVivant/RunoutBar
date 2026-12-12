@@ -151,7 +151,7 @@ struct UsageView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("TeamClaude Proxy Down")
                             .font(.subheadline.weight(.semibold))
-                        Text("Anthropic pooling and live Claude checks are offline.")
+                        Text("Account rotation and live proxy checks are offline.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -167,7 +167,7 @@ struct UsageView: View {
         }
 
         if let signIn = store.urgentSignIns.first {
-            let label = store.snapshot.identity(for: signIn.account).label
+            let label = Alerts.signInTitle(signIn, accounts: store.snapshot.accounts) { store.snapshot.identity(for: $0).label }
             GlassCard(cornerRadius: 18, padding: 14) {
                 HStack(spacing: 10) {
                     Image(systemName: "person.badge.key.fill")
@@ -195,7 +195,7 @@ struct UsageView: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                if provider == .claude && !store.snapshot.teamClaudeDisabled {
+                if accounts.contains(where: \.usesTeamClaude) && !store.snapshot.teamClaudeDisabled {
                     Text(store.snapshot.proxy.up ? "Proxy Up" : "Proxy Down")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(store.snapshot.proxy.up ? RunoutPalette.ok : RunoutPalette.red)
@@ -249,13 +249,13 @@ struct UsageView: View {
                                 )
                             } else if account.routing {
                                 GlassPill(text: "Active", color: RunoutPalette.ok, symbol: "arrow.triangle.branch")
-                            } else if account.provider == .claude && !account.isApiKey && !store.snapshot.teamClaudeDisabled {
+                            } else if account.switchName != nil && !account.isApiKey && !store.snapshot.teamClaudeDisabled {
                                 Button("Use") {
                                     Task { await store.switchAccount(account.id) }
                                 }
                                 .buttonStyle(.glass)
                                 .controlSize(.mini)
-                                .disabled(store.isDemoMode || store.actionInFlight)
+                                .disabled(!store.snapshot.proxy.up || store.isDemoMode || store.actionInFlight)
                             }
                             Image(systemName: "chevron.right")
                                 .font(.caption2.weight(.semibold))

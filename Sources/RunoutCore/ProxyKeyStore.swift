@@ -23,6 +23,7 @@ public enum ProxyKeyStore {
     private struct ProxyConfigSlice: Decodable {
         struct Proxy: Decodable {
             var apiKey: String?
+            var port: Int?
         }
 
         var proxy: Proxy?
@@ -56,10 +57,18 @@ public enum ProxyKeyStore {
         guard let path = candidates.first(where: { fileManager.fileExists(atPath: $0) }) else {
             throw ImportError.configNotFound
         }
+        return try readLocalTeamClaudeProxyKey(at: path, expectedPort: nil, fileManager: fileManager)
+    }
+
+    /// The automatic Codex setup uses this only for a loopback reload, from the exact file
+    /// it edited. A changed port must never send the operator key to the old listener.
+    static func readLocalTeamClaudeProxyKey(at path: String, expectedPort: Int?,
+                                            fileManager: FileManager = .default) throws -> String {
         guard let data = fileManager.contents(atPath: path),
               let decoded = try? JSONDecoder().decode(ProxyConfigSlice.self, from: data) else {
             throw ImportError.unreadableConfig
         }
+        if let expectedPort, (decoded.proxy?.port ?? 3456) != expectedPort { throw ImportError.notLocalProxy }
         let key = decoded.proxy?.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !key.isEmpty else {
             throw ImportError.missingApiKey

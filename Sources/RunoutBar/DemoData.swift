@@ -7,6 +7,8 @@ enum DemoData {
     static let personal = "ada@example.com"
     static let work = "work@example.com"
     static let team = "team@example.com"
+    static let studio = AccountDefaults.codexPoolPrefix + "studio@example.com"
+    static let lab = AccountDefaults.codexPoolPrefix + "lab@example.com"
     static let gemini = "google.gemini"
     static let thirdParty = "google.claude-and-gpt"
 
@@ -17,10 +19,12 @@ enum DemoData {
             work: AccountStyle(letter: "W", label: "Work", color: "#bf5af2"),
             team: AccountStyle(letter: "T", label: "Team", color: "#30d1b2"),
             AppConfig.codexKey: AccountStyle(letter: "O", label: "Codex", color: "#ff6482"),
+            studio: AccountStyle(letter: "S", label: "Studio", color: "#ff6482"),
+            lab: AccountStyle(letter: "L", label: "Lab", color: "#ff9f0a"),
             gemini: AccountStyle(color: "#e09f00"),
             thirdParty: AccountStyle(color: "#64d2ff"),
         ]
-        config.order = [personal, work, team, AppConfig.codexKey, gemini, thirdParty]
+        config.order = [personal, work, team, studio, lab, AppConfig.codexKey, gemini, thirdParty]
         return config
     }
 
@@ -30,15 +34,19 @@ enum DemoData {
         (work, 26, 99, 61, 1.0),
         (team, 76, 25, 97, 1.0),
         (AppConfig.codexKey, 18, 121, 40, 1.0),
+        (studio, 18, 121, 40, 1.0),
+        (lab, 64, 71, 82, 1.0),
         (gemini, 62, 88, 58, 2.3),
         (thirdParty, 0, 143, 0, 1.0),
     ]
     private static let week: TimeInterval = 7 * 86_400
 
-    static func accounts(now: Date) -> [AccountSnapshot] {
-        weeks.map { entry in
+    static func accounts(now: Date, pooled: Bool = true) -> [AccountSnapshot] {
+        weeks.compactMap { entry in
+            let inPool = entry.id.hasPrefix(AccountDefaults.codexPoolPrefix)
+            if pooled ? entry.id == AppConfig.codexKey : inPool { return nil }
             let reset = now.addingTimeInterval(entry.resetIn * 3600)
-            let provider: Provider = entry.id == AppConfig.codexKey ? .codex
+            let provider: Provider = entry.id == AppConfig.codexKey || inPool ? .codex
                 : GoogleAI.isKey(entry.id) ? .google : .claude
             var account = AccountSnapshot(id: entry.id, provider: provider)
             account.fetchedAt = now
@@ -92,6 +100,21 @@ enum DemoData {
                 account.recentModels = ["claude-opus-5-5"]
                 // Inside the warning window, so the demo shows a sign-in to renew.
                 account.signIn = SignIn(holder: .teamclaude, account: entry.id, expiresAt: now.addingTimeInterval(52.4 * 3600))
+            case studio, lab:
+                let active = entry.id == studio
+                account.title = active ? "studio@example.com" : "lab@example.com"
+                account.plan = active ? "Pro" : "Plus"
+                account.routing = active
+                account.sessions = active ? 2 : 0
+                account.knownSessions = active ? 8 : 5
+                account.lastUsed = now.addingTimeInterval(active ? -28 : -5200)
+                account.recentRequests = active ? 49 : 0
+                account.totalRequests = active ? 640 : 307
+                account.recentModels = ["gpt-5.4"]
+                account.signIn = SignIn(holder: .teamclaudeCodex, account: String(entry.id.dropFirst(AccountDefaults.codexPoolPrefix.count)))
+                account.windows.insert(LimitWindow(id: "5h", title: "5-hour", used: active ? 27 : 99,
+                                                   resetsAt: now.addingTimeInterval(active ? 7800 : 2100), duration: 5 * 3600), at: 0)
+                if active { account.resets = ResetCredits(available: 2, seenAt: now) }
             case gemini:
                 account.title = "Gemini"
                 account.covers = "Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon"
@@ -122,17 +145,20 @@ enum DemoData {
         }
     }
 
-    static func proxy(now: Date) -> ProxySnapshot {
+    static func proxy(now: Date, pooled: Bool = true) -> ProxySnapshot {
         var proxy = ProxySnapshot()
         proxy.up = true
-        proxy.version = "1.1.30"
+        proxy.version = "1.1.34"
         proxy.uptime = 3.4 * 86_400
         proxy.pid = 4242
         proxy.probeInterval = 60
-        proxy.activeSessions = 5
-        proxy.knownSessions = 46
+        proxy.activeSessions = pooled ? 7 : 5
+        proxy.knownSessions = pooled ? 59 : 46
         proxy.currentAccount = personal
-        proxy.accountCount = accounts(now: now).filter { $0.provider != .google }.count
+        let rows = accounts(now: now, pooled: pooled)
+        proxy.codexSignIns = pooled ? rows.filter(\.isPooledCodex).compactMap(\.signIn)
+            : [SignIn(holder: .teamclaudeCodex, account: "studio@example.com")]
+        proxy.accountCount = rows.count { $0.provider == .claude } + proxy.codexSignIns.count
         proxy.eventLoopLagMs = 1.1
         proxy.eventLoopMaxLagMs = 18
         proxy.callbackLastSync = now.addingTimeInterval(-40)

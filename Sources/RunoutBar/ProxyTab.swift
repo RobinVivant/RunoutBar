@@ -31,11 +31,15 @@ struct SourcesTab: View {
                         Image(systemName: "server.rack").foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("TeamClaude disabled").font(.system(size: 12, weight: .semibold))
-                            Text("\"teamclaude\": \"\" in config.json — Anthropic pooling is off.")
+                            Text("Claude and Codex pooling are off in config.json.")
                                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                         }
                     }
                 }
+            }
+            if let error = model.codexRoutingError, model.teamClaudeDisabled || !model.teamClaudeFound
+                || model.codexConfiguredDisabled || (!model.proxy.up && model.codexPool.isEmpty) {
+                Callout(symbol: "exclamationmark.triangle.fill", color: Palette.amber, text: error)
             }
             directCLIsCard
             CompanionCard()
@@ -45,6 +49,9 @@ struct SourcesTab: View {
     @ViewBuilder
     private var teamClaudeSection: some View {
         statusCard
+        if model.teamClaudeFound, !model.codexConfiguredDisabled, model.proxy.up || !model.codexPool.isEmpty {
+            CodexPoolCard()
+        }
         if model.teamClaudeFound, model.updateAvailable || model.updatePhase.busy || model.restartPending {
             updateCard
         } else if model.teamClaudeFound {
@@ -59,7 +66,7 @@ struct SourcesTab: View {
         if !teamClaudeSignIns.isEmpty {
             SignInsCard(
                 title: "TeamClaude sign-ins",
-                subtitle: "OAuth · ~30d lifetime",
+                subtitle: "OAuth",
                 signIns: teamClaudeSignIns
             )
         }
@@ -75,7 +82,7 @@ struct SourcesTab: View {
     private var directCLIsCard: some View {
         let codexSignIn = model.signIns.first { $0.holder == .codex }
         let googleSignIn = model.signIns.first { $0.holder == .google }
-        let codexAccount = model.accounts.first { $0.provider == .codex }
+        let codexAccount = model.accounts.first(where: \.isDirectCodex)
         let googleGroups = model.accounts.filter { $0.provider == .google && !$0.windows.isEmpty }
         return Card {
             VStack(alignment: .leading, spacing: 8) {
@@ -84,17 +91,19 @@ struct SourcesTab: View {
                     Spacer()
                     Text("not routed through TeamClaude").font(.system(size: 9.5)).foregroundStyle(.tertiary)
                 }
-                directRow(
-                    title: "OpenAI Codex",
-                    badge: codexAccount?.plan,
-                    statusColor: directColor(available: model.codexAvailable,
-                                             disabled: model.codexConfiguredDisabled,
-                                             accounts: codexAccount.map { [$0] } ?? [],
-                                             signIn: codexSignIn),
-                    detail: codexDetail(account: codexAccount),
-                    signIn: codexSignIn
-                )
-                Divider()
+                if model.codexPool.isEmpty {
+                    directRow(
+                        title: "OpenAI Codex",
+                        badge: codexAccount?.plan,
+                        statusColor: directColor(available: model.codexAvailable,
+                                                 disabled: model.codexConfiguredDisabled,
+                                                 accounts: codexAccount.map { [$0] } ?? [],
+                                                 signIn: codexSignIn),
+                        detail: codexDetail(account: codexAccount),
+                        signIn: codexSignIn
+                    )
+                    Divider()
+                }
                 directRow(
                     title: "Google AI",
                     badge: googleGroups.isEmpty ? nil : "\(googleGroups.count) groups",
@@ -221,8 +230,9 @@ struct SourcesTab: View {
         if let uptime = proxy.uptime { parts.append("up \(Format.duration(uptime))") }
         let claudeCount = model.accounts.count { $0.provider == .claude }
         if claudeCount > 0 {
-            parts.append("pools \(claudeCount) Claude account\(claudeCount == 1 ? "" : "s")")
+            parts.append("\(claudeCount) Claude")
         }
+        if !proxy.codexSignIns.isEmpty { parts.append("\(proxy.codexSignIns.count) Codex") }
         parts.append("switch \(Int(proxy.threshold))%")
         return parts.joined(separator: " · ")
     }
@@ -346,7 +356,12 @@ struct SourcesTab: View {
     private var routingCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Route new Claude requests to").sectionTitle()
+                if model.accounts.contains(where: { $0.provider == .claude }) {
+                    Text("Route new Claude requests to").sectionTitle()
+                } else if !model.needsAccount {
+                    ReconnectControl(signIn: AppModel.newAccount, title: "Add Claude")
+                    ReconnectStatus(signIn: AppModel.newAccount)
+                }
                 HStack(spacing: 6) {
                     ForEach(model.accounts.filter { $0.provider == .claude }) { account in
                         let identity = model.identity(account.id)
@@ -359,8 +374,8 @@ struct SourcesTab: View {
                             }
                         }
                         .buttonStyle(ActionButtonStyle(prominent: account.routing, tint: Color(hex: identity.color)))
-                        .help(account.routing ? "New Claude requests go to \(identity.label)"
-                                : "Send new Claude requests to \(identity.label) (\(model.cliCommandName) switch)")
+                        .disabled(!account.routing && account.switchName == nil)
+                        .help(routeHelp(account, label: identity.label))
                     }
                 }
                 Text("Usage check").sectionTitle().padding(.top, 2)
@@ -376,6 +391,12 @@ struct SourcesTab: View {
                 .help("How often TeamClaude checks each account's usage (\(model.cliCommandName) probe)")
             }
         }
+    }
+
+    private func routeHelp(_ account: AccountSnapshot, label: String) -> String {
+        if account.routing { return "New Claude requests go to \(label)" }
+        if account.switchName == nil { return "TeamClaude needs a unique account name to switch." }
+        return "Send new Claude requests to \(label) (\(model.cliCommandName) switch)"
     }
 
     private var extraUsageCard: some View {

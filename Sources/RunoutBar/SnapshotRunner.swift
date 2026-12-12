@@ -62,7 +62,7 @@ enum SnapshotRunner {
                 model.selectedAccount = account.id
                 let name = model.identity(account.id).label.lowercased().replacingOccurrences(of: " ", with: "-")
                 await render(model, scheme: scheme, to: directory.appendingPathComponent("detail-\(name)-\(suffix).png"))
-                if account.provider == .codex, account.resets != nil {
+                if account.isDirectCodex, account.resets != nil {
                     model.resetArmed = ResetTarget(account: account.id)  // the confirmation step; nothing is spent
                     await render(model, scheme: scheme, to: directory.appendingPathComponent("detail-\(name)-confirm-\(suffix).png"))
                     model.resetArmed = nil
@@ -88,6 +88,17 @@ enum SnapshotRunner {
             // A Mac without TeamClaude, the install under way, and a proxy with no account yet. Nothing is installed.
             if model.demo {
                 model.selectedAccount = nil
+                model.showDirectCodexForSnapshot()
+                model.tab = .sources
+                await render(model, scheme: scheme, to: directory.appendingPathComponent("sources-direct-\(suffix).png"))
+                model.tab = .usage
+                model.selectedAccount = AppConfig.codexKey
+                await render(model, scheme: scheme, to: directory.appendingPathComponent("detail-codex-\(suffix).png"))
+                model.resetArmed = ResetTarget(account: AppConfig.codexKey)
+                await render(model, scheme: scheme, to: directory.appendingPathComponent("detail-codex-confirm-\(suffix).png"))
+                model.resetArmed = nil
+                model.selectedAccount = nil
+                await model.refresh(force: true)
                 // An account whose weekly limit was just cleared by a banked reset, with its session full.
                 model.showResetSpentForSnapshot()
                 await render(model, scheme: scheme, to: directory.appendingPathComponent("usage-reset-\(suffix).png"))

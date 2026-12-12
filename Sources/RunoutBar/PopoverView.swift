@@ -148,9 +148,10 @@ extension PopoverView {
         }
         if model.codexAvailable || model.accounts.contains(where: { $0.provider == .codex }) {
             let codexAccounts = model.accounts.filter { $0.provider == .codex }
-            let lapsed = model.signIns.first { $0.holder == .codex }?.stage(at: model.now) == .lapsed
+            let lapsed = codexAccounts.contains { $0.signIn?.stage(at: model.now) == .lapsed }
             let stale = codexAccounts.contains { $0.isStale(at: model.now) || $0.error != nil }
-            items.append(("Codex", lapsed ? Palette.red : stale ? Palette.amber : Palette.ok))
+            let warning = stale || model.codexRoutingError != nil
+            items.append(("Codex", lapsed ? Palette.red : warning ? Palette.amber : Palette.ok))
         }
         if model.googleAvailable || model.accounts.contains(where: { $0.provider == .google }) {
             let googleAccounts = model.accounts.filter { $0.provider == .google }
@@ -166,8 +167,8 @@ extension PopoverView {
 
     fileprivate func refreshTooltip(last: Date) -> String {
         var parts: [String] = []
-        if !model.teamClaudeDisabled { parts.append("Claude every minute") }
-        if model.accounts.contains(where: { $0.provider == .codex }) { parts.append("Codex every 2 minutes") }
+        if !model.teamClaudeDisabled { parts.append("TeamClaude every minute") }
+        if model.accounts.contains(where: \.isDirectCodex) { parts.append("Codex every 2 minutes") }
         if model.accounts.contains(where: { $0.provider == .google }) { parts.append("Google AI every 5 minutes") }
         let schedule = parts.isEmpty ? "" : "\nRefreshes: " + parts.joined(separator: ", ") + "."
         return "Last read \(Format.day(last)) at \(Format.timeSeconds(last))." + schedule
@@ -190,8 +191,12 @@ extension PopoverView {
                 lines.append("TeamClaude: \(proxy.error ?? "not responding")")
             }
         }
-        if model.codexAvailable || model.accounts.contains(where: { $0.provider == .codex }) {
-            let err = model.accounts.first { $0.provider == .codex }?.error
+        if let error = model.codexRoutingError {
+            lines.append("Codex: \(error)")
+        } else if !model.codexPool.isEmpty {
+            lines.append("Codex pool: \(model.codexPool.count) subscriptions")
+        } else if model.codexAvailable || model.accounts.contains(where: \.isDirectCodex) {
+            let err = model.accounts.first(where: \.isDirectCodex)?.error
             lines.append("Codex CLI: " + (err ?? "connected"))
         }
         if model.googleAvailable || model.accounts.contains(where: { $0.provider == .google }) {
@@ -225,6 +230,14 @@ struct Banners: View {
                 }
             }
             ForEach(model.signInsDue) { SignInBanner(signIn: $0) }
+            if let error = model.codexRoutingError, model.tab != .sources {
+                banner(symbol: "exclamationmark.triangle.fill", color: Palette.amber,
+                       title: "Check Codex routing", detail: error, action: "Sources") { model.tab = .sources }
+            } else if model.proxy.up,
+                      model.lanes.first(where: { $0.provider == .codex && $0.kind.isPooled })?.isExhausted(at: model.now) == true {
+                banner(symbol: "hourglass", color: Palette.red, title: "No Codex capacity left",
+                       detail: "All subscriptions have reached their switch thresholds.", action: nil, perform: nil)
+            }
             if model.proxy.up,
                let billing = model.accounts.first(where: {
                    $0.provider == .claude && !$0.isStale(at: model.now) && $0.isBillingExtraUsage

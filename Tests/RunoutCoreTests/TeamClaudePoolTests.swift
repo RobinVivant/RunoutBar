@@ -34,7 +34,8 @@ import Testing
         let port: UInt16
         private let requests: AsyncStream<HTTPRequest>
 
-        init(statusCode: Int = 200, body: String = #"{"ok":true,"added":0,"removed":0}"#) async throws {
+        init(statusCode: Int = 200, body: String = #"{"ok":true,"added":0,"removed":0}"#,
+             respond: (@Sendable (HTTPRequest) -> (Int, String))? = nil) async throws {
             let listener = try NWListener(using: .tcp, on: .any)
             self.listener = listener
             let (stream, continuation) = AsyncStream<HTTPRequest>.makeStream()
@@ -44,9 +45,11 @@ import Testing
                 connection.start(queue: .global())
                 Self.readHTTPRequest(connection: connection, buffer: Data()) { req in
                     if let req { continuation.yield(req) }
-                    let reason = statusCode == 200 ? "OK" : "Error"
-                    let reply = "HTTP/1.1 \(statusCode) \(reason)\r\nContent-Type: application/json\r\n"
-                        + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                    let (code, payload) = req.flatMap { respond?($0) } ?? (statusCode, body)
+                    let reason = code == 200 ? "OK" : "Error"
+                    let type = payload.hasPrefix("event: ") ? "text/event-stream" : "application/json"
+                    let reply = "HTTP/1.1 \(code) \(reason)\r\nContent-Type: \(type)\r\n"
+                        + "Content-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n\(payload)"
                     connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
                 }
             }

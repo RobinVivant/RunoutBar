@@ -24,7 +24,7 @@ struct ActivityTab: View {
     }
 
     enum Scope: String, CaseIterable, Identifiable {
-        case all = "All", claude = "Claude", direct = "Direct"
+        case all = "All", pooled = "Pooled", direct = "Direct"
         var id: String { rawValue }
     }
 
@@ -36,15 +36,15 @@ struct ActivityTab: View {
     }
 
     private var hasMixedSources: Bool {
-        model.accounts.contains { $0.provider == .claude } && model.accounts.contains { $0.provider != .claude }
+        model.accounts.contains(where: \.usesTeamClaude) && model.accounts.contains { !$0.usesTeamClaude }
     }
 
     private var visibleAccounts: [AccountSnapshot] {
         guard hasMixedSources else { return model.accounts }
         switch scope {
         case .all: return model.accounts
-        case .claude: return model.accounts.filter { $0.provider == .claude }
-        case .direct: return model.accounts.filter { $0.provider != .claude }
+        case .pooled: return model.accounts.filter(\.usesTeamClaude)
+        case .direct: return model.accounts.filter { !$0.usesTeamClaude }
         }
     }
 
@@ -92,7 +92,7 @@ struct ActivityTab: View {
     @ViewBuilder
     private func sectionHeader(_ section: ProviderSection) -> some View {
         HStack {
-            Text(sectionTitle(section.provider))
+            Text(section.title)
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(.tertiary)
                 .tracking(0.3)
@@ -102,14 +102,6 @@ struct ActivityTab: View {
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
             }
-        }
-    }
-
-    private func sectionTitle(_ provider: Provider) -> String {
-        switch provider {
-        case .claude: return "ANTHROPIC · TEAMCLAUDE POOL"
-        case .codex: return "OPENAI · CODEX"
-        case .google: return "GOOGLE AI · ANTIGRAVITY"
         }
     }
 
@@ -225,8 +217,8 @@ struct ActivityTab: View {
                                     .help("Last request \(Format.dayTime(last))")
                             }
                         }
-                        switch account.provider {
-                        case .claude:
+                        switch (account.provider, account.isPooledCodex) {
+                        case (.claude, _), (.codex, true):
                             HStack(spacing: 12) {
                                 if account.isApiKey, let credit = account.credit {
                                     metric(credit.compactBalance, "credit")
@@ -251,7 +243,7 @@ struct ActivityTab: View {
                                     }
                                 }
                             }
-                        case .codex:
+                        case (.codex, false):
                             HStack(spacing: 12) {
                                 metric(burnValue, "in \(range.rawValue)")
                                 if let resets = account.resets {
@@ -261,7 +253,7 @@ struct ActivityTab: View {
                                     metric(plan, "plan")
                                 }
                             }
-                        case .google:
+                        case (.google, _):
                             HStack(spacing: 12) {
                                 metric(burnValue, "in \(range.rawValue)")
                                 if let weekly = account.weekly?.used {

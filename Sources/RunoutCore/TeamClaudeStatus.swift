@@ -1,7 +1,7 @@
 import Foundation
 
 /// Maps `teamclaude status --json` into account and proxy snapshots. This reads
-/// quota the running proxy already probed; it never calls Anthropic itself.
+/// quota the running proxy already probed for both providers.
 public enum TeamClaudeStatus {
     static let fiveHours: TimeInterval = 5 * 3600
     static let week: TimeInterval = 7 * 86_400
@@ -12,19 +12,37 @@ public enum TeamClaudeStatus {
 
         let threshold = (status["switchThreshold"]?.double ?? 0.98) * 100
         let fleetThresholds = status["switchThresholds"]
-        let current = status["currentAccounts"]?["anthropic"]?.string ?? status["currentAccount"]?.string
         let probes = status["probe"]?["accounts"]?.array ?? []
-        let accounts = status["accounts"]?.array ?? []
+        guard let accounts = status["accounts"]?.array else { throw ParseError.missingAccounts }
+        let current = status["currentAccounts"]
+        func normalized(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let names = Dictionary(grouping: accounts.compactMap { $0["name"]?.string }, by: normalized)
+        let codexNames = accounts.filter { $0["provider"]?.string == "codex" }.compactMap { $0["name"]?.string }
+        var usedIDs = Set(accounts.compactMap { $0["provider"]?.string == "anthropic" ? $0["name"]?.string : nil })
 
         var snapshots: [AccountSnapshot] = []
         var codexSignIns: [SignIn] = []
         for (index, account) in accounts.enumerated() {
-            guard account["disabled"]?.bool != true, let name = account["name"]?.string else { continue }
-            if account["provider"]?.string == "codex" {
-                if let signIn = signIn(name: name, account: account, holder: .teamclaudeCodex) { codexSignIns.append(signIn) }
+            guard account["disabled"]?.bool != true else { continue }
+            // A partial response must not be interpreted as the removal of a subscription.
+            guard let name = account["name"]?.string, !normalized(name).isEmpty,
+                  let provider = account["provider"]?.string, !provider.isEmpty,
+                  provider != "codex" || account["type"]?.string != nil else { throw ParseError.invalidAccount }
+            let isCodex = provider == "codex"
+            var id = name
+            if isCodex {
+                guard let login = signIn(name: name, account: account, holder: .teamclaudeCodex) else { continue }
+                codexSignIns.append(login)
+                let base = AccountDefaults.codexPoolPrefix + name
+                id = base
+                var suffix = 2
+                while !usedIDs.insert(id).inserted {
+                    id = "\(base)#\(suffix)"
+                    suffix += 1
+                }
+            } else if provider != "anthropic" {
                 continue
             }
-            guard account["provider"]?.string == "anthropic" else { continue }
             // Both arrays follow the router's account order. Names can repeat across
             // providers, so a name-keyed lookup could pick Codex's probe instead.
             var probe = index < probes.count ? probes[index] : nil
@@ -32,9 +50,26 @@ public enum TeamClaudeStatus {
                 let matches = probes.filter { $0["name"]?.string == name }
                 probe = matches.count == 1 ? matches[0] : nil
             }
-            snapshots.append(claudeAccount(name: name, account: account, probe: probe, current: current,
-                                           threshold: threshold, fleetThresholds: fleetThresholds, config: config))
+            var snapshot = proxyAccount(id: id, name: name, provider: isCodex ? .codex : .claude,
+                                        account: account, probe: probe, threshold: threshold,
+                                        fleetThresholds: fleetThresholds, config: config)
+            snapshot.ambiguousRoute = (names[normalized(name)]?.count ?? 0) > 1
+            // The cursor can stay on a just-spent subscription until the next request.
+            // The proxy's preview accounts for fallback and can explicitly report no target.
+            if isCodex, let target = status["defaultTargets"]?[provider] {
+                snapshot.routing = target.string == name && (codexNames.count { $0 == name } == 1
+                    || status["currentIndexes"]?[provider]?.int == index)
+            } else if let cursor = status["currentIndexes"]?[provider] {
+                snapshot.routing = cursor.int == index
+            } else if let cursor = current?[provider] {
+                snapshot.routing = cursor.string == name
+            } else {
+                snapshot.routing = !isCodex && current == nil && status["currentAccount"]?.string == name
+            }
+            snapshots.append(snapshot)
         }
+        // A single subscription keeps the CLI's direct reading and its reset action.
+        if codexSignIns.count < 2 || config.codexDisabled { snapshots.removeAll(where: \.isPooledCodex) }
 
         var proxy = ProxySnapshot()
         let server = status["server"]
@@ -59,7 +94,7 @@ public enum TeamClaudeStatus {
         }
         proxy.activeSessions = status["sessions"]?["active"]?.int ?? 0
         proxy.knownSessions = status["sessions"]?["known"]?.int ?? 0
-        proxy.currentAccount = current
+        proxy.currentAccount = snapshots.first { $0.provider == .claude && $0.routing }?.id
         proxy.threshold = threshold
         proxy.callbackLastSync = date(fromMillis: status["callbackSync"]?["lastSyncAt"])
         proxy.callbackError = status["callbackSync"]?["lastError"]?.text
@@ -79,12 +114,18 @@ public enum TeamClaudeStatus {
 
     public enum ParseError: Error {
         case notAnObject
+        case missingAccounts
+        case invalidAccount
     }
 
-    static func claudeAccount(name: String, account: JSONValue, probe: JSONValue?, current: String?,
-                              threshold: Double, fleetThresholds: JSONValue? = nil, config: AppConfig) -> AccountSnapshot {
+    static func proxyAccount(id: String, name: String, provider: Provider, account: JSONValue, probe: JSONValue?,
+                             threshold: Double, fleetThresholds: JSONValue?, config: AppConfig) -> AccountSnapshot {
         let quota = account["quota"] ?? .object([:])
-        var snapshot = AccountSnapshot(id: name, provider: .claude)
+        var snapshot = AccountSnapshot(id: id, provider: provider)
+        if provider == .codex {
+            snapshot.title = name
+            snapshot.plan = quota["planType"]?.string.map(Codex.planName)
+        }
         let isApiKey = account["type"]?.string == "apikey"
         snapshot.kind = isApiKey ? .apiKey : .subscription
         let forecasts = quota["forecast"]
@@ -107,7 +148,7 @@ public enum TeamClaudeStatus {
             if abs(threshold7d - threshold) > 1e-9 { snapshot.switchThreshold = threshold7d }
             if abs(threshold5h - threshold7d) > 1e-9 { snapshot.windowThresholds["5h"] = threshold5h }
 
-            switch sessionWindow(quota: quota, configuredNoLimit: config.noFiveHourLimit(name)) {
+            switch sessionWindow(quota: quota, configuredNoLimit: config.noFiveHourLimit(id)) {
             case .present:
                 snapshot.windows.append(LimitWindow(id: "5h", title: "5-hour", used: percent(quota["unified5h"]),
                                                     resetsAt: date(fromMillis: quota["unified5hReset"]),
@@ -120,13 +161,15 @@ public enum TeamClaudeStatus {
                                                 resetsAt: date(fromMillis: quota["unified7dReset"]),
                                                 duration: week,
                                                 forecast: forecast("unified7d", fallbackThreshold: threshold7d)))
-            for (model, scoped) in (quota["scopedWeekly"]?.object ?? [:]).sorted(by: { $0.key < $1.key }) {
+            let buckets = quota[provider == .codex ? "codexModelBuckets" : "scopedWeekly"]?.object ?? [:]
+            for (model, scoped) in buckets.sorted(by: { $0.key < $1.key }) {
                 let key = "unified7d" + model.prefix(1).uppercased() + model.dropFirst()
                 let scopedThreshold = resolveThreshold(account: acctThreshold, fleet: fleetThresholds,
                                                        fallback: threshold, bucket: key)
                 let windowID = "7d.\(model)"
                 if abs(scopedThreshold - threshold7d) > 1e-9 { snapshot.windowThresholds[windowID] = scopedThreshold }
-                snapshot.windows.append(LimitWindow(id: windowID, title: "\(model.capitalized) weekly",
+                let modelName = scoped["name"]?.string ?? model.capitalized
+                snapshot.windows.append(LimitWindow(id: windowID, title: "\(modelName) weekly",
                                                     used: percent(scoped["utilization"]),
                                                     resetsAt: date(fromMillis: scoped["resetAt"]),
                                                     duration: week,
@@ -135,19 +178,18 @@ public enum TeamClaudeStatus {
         }
 
         snapshot.warning = probeWarning(probe?["error"]?.text)
-        let extraInfo = isApiKey ? nil : extraUsage(account: account, spend: quota["spend"])
+        let extraInfo = isApiKey || provider != .claude ? nil : extraUsage(account: account, spend: quota["spend"])
         snapshot.extraUsageInfo = extraInfo
-        if !isApiKey, let spend = quota["spend"], spend.object != nil {
+        if provider == .claude, !isApiKey, let spend = quota["spend"], spend.object != nil {
             snapshot.extraUsage = spend["enabled"]?.bool
             snapshot.spend = extraInfo?.spendSummary ?? spendText(spend)
         }
         snapshot.resets = resetCredits(quota["resetCredits"])
-        snapshot.routing = name == current
         snapshot.sessions = account["sessions"]?.int ?? 0
         snapshot.knownSessions = account["knownSessions"]?.int ?? 0
         snapshot.unavailable = account["unavailable"]?.text
         snapshot.status = account["status"]?.string
-        snapshot.signIn = signIn(name: name, account: account, holder: .teamclaude)
+        snapshot.signIn = signIn(name: name, account: account, holder: provider == .codex ? .teamclaudeCodex : .teamclaude)
         snapshot.recentRequests = account["recentRequests"]?.int ?? 0
         if let usage = account["usage"] {
             snapshot.totalRequests = usage["totalRequests"]?.int ?? 0

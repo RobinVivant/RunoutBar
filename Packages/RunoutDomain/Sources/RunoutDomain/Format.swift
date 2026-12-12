@@ -62,6 +62,7 @@ public enum Format {
 
     /// "claude-opus-5-5" → "Opus 5.5".
     public static func modelName(_ id: String) -> String {
+        if id.hasPrefix("gpt-") { return "GPT-" + id.dropFirst(4) }
         var parts = id.split(separator: "-").map(String.init)
         if parts.first == "claude" { parts.removeFirst() }
         guard let family = parts.first else { return id }

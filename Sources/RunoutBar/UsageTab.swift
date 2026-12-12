@@ -7,7 +7,7 @@ struct UsageTab: View {
 
     var body: some View {
         let summary = model.summary
-        let showsSessions = model.accounts.contains { $0.provider == .claude || $0.provider == .google }
+        let showsSessions = model.accounts.contains { $0.usesTeamClaude || $0.provider == .google }
             || model.activeSessions > 0 || model.knownSessions > 0
         VStack(spacing: 10) {
             if !model.accounts.isEmpty {
@@ -52,53 +52,44 @@ struct UsageTab: View {
     @ViewBuilder
     private func sectionHeader(_ section: ProviderSection) -> some View {
         HStack(spacing: 6) {
-            Text(sectionTitle(section.provider))
+            Text(section.title)
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(.tertiary)
                 .tracking(0.3)
             Spacer(minLength: 0)
             Text(sectionDetail(section))
                 .font(.system(size: 9.5))
-                .foregroundStyle(sectionDetailColor(section.provider))
+                .foregroundStyle(sectionDetailColor(section))
                 .lineLimit(1)
         }
     }
 
-    private func sectionTitle(_ provider: Provider) -> String {
-        switch provider {
-        case .claude: return "ANTHROPIC · TEAMCLAUDE POOL"
-        case .codex: return "OPENAI · CODEX"
-        case .google: return "GOOGLE AI · ANTIGRAVITY"
-        }
-    }
-
     private func sectionDetail(_ section: ProviderSection) -> String {
-        switch section.provider {
-        case .claude:
+        if section.pooled {
             if !model.proxy.up { return "Proxy down" }
+            if section.provider == .codex && model.codexRoutingError != nil { return "Check Sources" }
             if let billing = section.accounts.first(where: { !$0.isStale(at: model.now) && $0.isBillingExtraUsage }) {
                 let spend = billing.extraUsageInfo?.compactSpendSummary
                 return ["Billing → \(model.identity(billing.id).label)", spend].compactMap { $0 }
                     .joined(separator: " · ")
             }
             let routed = section.accounts.first(where: \.routing).map { "Routing → \(model.identity($0.id).label)" }
-            let left = model.lanes.first { $0.provider == .claude }?.weeklyLeft(at: model.now)
+            let left = model.lanes.first { $0.provider == section.provider }?.weeklyLeft(at: model.now)
                 .map { "\(Int($0.rounded()))% wk left" }
             return [routed, left].compactMap { $0 }.joined(separator: " · ")
-        case .codex:
-            return [section.accounts.first?.plan, "Direct CLI"].compactMap { $0 }.joined(separator: " · ")
-        case .google:
-            let active = model.googleActiveSessions
-            return [active > 0 ? "\(active) active" : nil, "Direct CLI"].compactMap { $0 }.joined(separator: " · ")
         }
+        if section.provider == .codex {
+            return [section.accounts.first?.plan, "Direct CLI"].compactMap { $0 }.joined(separator: " · ")
+        }
+        let active = model.googleActiveSessions
+        return [active > 0 ? "\(active) active" : nil, "Direct CLI"].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func sectionDetailColor(_ provider: Provider) -> Color {
-        if provider == .claude {
+    private func sectionDetailColor(_ section: ProviderSection) -> Color {
+        if section.pooled {
             if !model.proxy.up { return Palette.red }
-            if model.accounts.contains(where: {
-                $0.provider == .claude && !$0.isStale(at: model.now) && $0.isBillingExtraUsage
-            }) {
+            if section.provider == .codex && model.codexRoutingError != nil { return Palette.amber }
+            if section.accounts.contains(where: { !$0.isStale(at: model.now) && $0.isBillingExtraUsage }) {
                 return Palette.amber
             }
         }
@@ -147,9 +138,9 @@ struct UsageTab: View {
     }
 
     private var sessionsTile: some View {
-        let claude = model.claudeActiveSessions
+        let proxy = model.proxyActiveSessions
         let google = model.googleActiveSessions
-        let breakdown = [claude > 0 ? "\(claude) Claude" : nil, google > 0 ? "\(google) Google" : nil]
+        let breakdown = [proxy > 0 ? "\(proxy) proxy" : nil, google > 0 ? "\(google) Google" : nil]
             .compactMap { $0 }
         let detail = breakdown.isEmpty ? "\(model.knownSessions) known" : breakdown.joined(separator: " · ")
         return Button { model.tab = .activity } label: {
@@ -160,13 +151,13 @@ struct UsageTab: View {
     }
 
     private var sessionsHelp: String {
-        var lines = model.accounts.filter { $0.provider == .claude && ($0.sessions > 0 || $0.knownSessions > 0) }.map {
+        var lines = model.accounts.filter { $0.usesTeamClaude && ($0.sessions > 0 || $0.knownSessions > 0) }.map {
             "\(model.identity($0.id).label): \($0.sessions) active · \($0.knownSessions) known"
         }
         if model.googleActiveSessions > 0 || model.googleKnownSessions > 0 {
             lines.append("Google AI (Antigravity): \(model.googleActiveSessions) active · \(model.googleKnownSessions) known")
         }
-        if model.accounts.contains(where: { $0.provider == .codex }) {
+        if model.accounts.contains(where: \.isDirectCodex) {
             lines.append("Codex CLI does not report sessions.")
         }
         return (lines + ["Click for activity per account."]).joined(separator: "\n")
@@ -483,7 +474,7 @@ struct RunwayCard: View {
     }
 
     private func laneColor(_ lane: CapacityLane) -> Color {
-        if lane.provider == .claude {
+        if lane.kind.isPooled {
             let active = lane.accounts.first(where: \.routing) ?? lane.accounts.first
             return Color(hex: active.map { model.identity($0.id).color } ?? AppConfig.palette[0])
         }
@@ -491,7 +482,7 @@ struct RunwayCard: View {
     }
 
     private func laneHelp(_ entry: LaneRunOut) -> String {
-        let name = entry.lane.provider == .claude ? "Claude pool" : entry.lane.title
+        let name = entry.lane.kind.isPooled ? "\(entry.lane.title) pool" : entry.lane.title
         var parts: [String] = []
         if let r = entry.runOut {
             parts.append(model.runOutSentence(r, laneTitle: name))
@@ -544,7 +535,7 @@ struct AccountRow: View {
                         }
                         if account.routing && !liveBilling {
                             Pill(text: "routing", color: Palette.ok, symbol: "arrow.triangle.branch")
-                                .help("New Claude requests go to this account")
+                                .help("TeamClaude currently prefers this account in its pool")
                         }
                         if live { extraUsagePill }
                         if let signIn = account.signIn, signIn.stage(at: model.now) > .ok {
@@ -675,7 +666,7 @@ struct AccountRow: View {
             if account.signIn?.failure?.code == "signed_out" { return "not signed in" }
             return account.error ?? "no reading"
         }
-        if account.provider == .claude, !model.proxy.up {
+        if account.usesTeamClaude, !model.proxy.up {
             return "proxy offline"
         }
         if account.blocked { return "usage blocked" }
@@ -710,12 +701,12 @@ struct AccountRow: View {
             return "free fallback"
         }
         if let unavailable = account.unavailable { return "out of rotation: \(unavailable)" }
-        if account.provider == .claude, account.sessions > 0 {
+        if account.usesTeamClaude, account.sessions > 0 {
             return "\(account.sessions) active session\(account.sessions == 1 ? "" : "s")"
         }
         if account.isPartial(at: model.now) { return "partial reading" }
         switch account.provider {
-        case .codex: return account.plan ?? "Direct CLI"
+        case .codex: return account.plan ?? (account.isPooledCodex ? "idle" : "Direct CLI")
         case .google:
             if let covers = account.covers {
                 let count = covers.split(separator: ",").count
@@ -733,7 +724,7 @@ struct PaceChart: View {
     @Environment(AppModel.self) private var model
 
     enum Scope: String, CaseIterable, Identifiable {
-        case all = "All", claude = "Claude", direct = "Direct"
+        case all = "All", pooled = "Pooled", direct = "Direct"
         var id: String { rawValue }
     }
 
@@ -767,8 +758,8 @@ struct PaceChart: View {
     @State private var scope: Scope = .all
 
     private var hasMixedSources: Bool {
-        model.accounts.contains { $0.provider == .claude && !$0.isApiKey }
-            && model.accounts.contains { $0.provider != .claude }
+        model.accounts.contains { $0.usesTeamClaude && !$0.isApiKey }
+            && model.accounts.contains { !$0.usesTeamClaude }
     }
 
     private var filteredAccounts: [AccountSnapshot] {
@@ -776,14 +767,14 @@ struct PaceChart: View {
         guard hasMixedSources else { return base }
         switch scope {
         case .all: return base
-        case .claude: return base.filter { $0.provider == .claude }
-        case .direct: return base.filter { $0.provider != .claude }
+        case .pooled: return base.filter(\.usesTeamClaude)
+        case .direct: return base.filter { !$0.usesTeamClaude }
         }
     }
 
     private var limitRule: Double {
         if hasMixedSources && scope == .direct { return 100 }
-        return model.accounts.contains { $0.provider == .claude && !$0.isApiKey } ? model.proxy.threshold : 100
+        return model.accounts.contains { $0.usesTeamClaude && !$0.isApiKey } ? model.proxy.threshold : 100
     }
 
     private var lines: [Line] {
@@ -819,7 +810,7 @@ struct PaceChart: View {
                 : []
             var projection: [Point] = []
             var hits = false
-            let canRotate = account.provider == .claude
+            let canRotate = account.usesTeamClaude
                 && (model.lane(for: account.id)?.hasHeadroom(excluding: account.id, at: model.now) ?? false)
             if used < threshold, let pace = model.pace(account, weekly) {
                 let p0 = Point(id: "\(account.id)-p0", series: account.id + ".p", x: current.x, y: current.y)

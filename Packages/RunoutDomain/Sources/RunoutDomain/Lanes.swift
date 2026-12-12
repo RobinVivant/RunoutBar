@@ -30,43 +30,29 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
         self.threshold = threshold
     }
 
-    /// Groups accounts into capacity lanes in display order: all subscription `.claude` accounts form one
-    /// TeamClaude pool lane at the position of the first subscription Claude account, while each direct
-    /// Codex or Google AI account forms its own independent lane. Metered API-key accounts are excluded
-    /// from the subscription quota lane so they never blank out weekly runway.
+    /// TeamClaude rotates Claude and Codex independently. Each direct CLI bucket has its own lane.
     public static func build(accounts: [AccountSnapshot], proxyThreshold: Double = Levels.full,
                              label: (AccountSnapshot) -> String) -> [CapacityLane] {
         var lanes: [CapacityLane] = []
-        let claudeAccounts = accounts.filter { $0.provider == .claude && !$0.isApiKey }
-        var insertedClaude = false
-        for account in accounts {
-            switch account.provider {
-            case .claude:
-                guard !account.isApiKey, !insertedClaude else { continue }
-                insertedClaude = true
+        var insertedPools = Set<Provider>()
+        for account in accounts where !account.isApiKey {
+            if account.usesTeamClaude {
+                let provider = account.provider
+                guard insertedPools.insert(provider).inserted else { continue }
                 lanes.append(CapacityLane(
-                    id: "claude",
-                    provider: .claude,
-                    title: "Claude",
+                    id: provider.rawValue,
+                    provider: provider,
+                    title: provider == .codex ? "Codex" : "Claude",
                     kind: .pooled(proxy: "TeamClaude", switchThreshold: proxyThreshold),
-                    accounts: claudeAccounts,
+                    accounts: accounts.filter { $0.provider == provider && $0.usesTeamClaude && !$0.isApiKey },
                     threshold: proxyThreshold
                 ))
-            case .codex:
+            } else {
                 lanes.append(CapacityLane(
                     id: account.id,
-                    provider: .codex,
+                    provider: account.provider,
                     title: label(account),
-                    kind: .direct(source: "Codex CLI"),
-                    accounts: [account],
-                    threshold: 100
-                ))
-            case .google:
-                lanes.append(CapacityLane(
-                    id: account.id,
-                    provider: .google,
-                    title: label(account),
-                    kind: .direct(source: "Antigravity CLI"),
+                    kind: .direct(source: account.provider == .codex ? "Codex CLI" : "Antigravity CLI"),
                     accounts: [account],
                     threshold: 100
                 ))
@@ -95,17 +81,25 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
 
     /// Fresh accounts in this lane not yet at their switch threshold.
     public func openAccountsCount(at now: Date) -> Int {
-        accounts.count {
-            !$0.isStale(at: now) && $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) != .full
-        }
+        accounts.count { canServe($0, at: now) }
     }
 
     /// True when this is a pooled lane and another fresh account besides `accountID` still has headroom.
     public func hasHeadroom(excluding accountID: String, at now: Date) -> Bool {
         guard kind.isPooled else { return false }
-        return accounts.contains {
-            $0.id != accountID && !$0.isStale(at: now)
-                && $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) != .full
+        return accounts.contains { $0.id != accountID && canServe($0, at: now) }
+    }
+
+    private func canServe(_ account: AccountSnapshot, at now: Date) -> Bool {
+        guard !account.blocked, account.status != "error", account.unavailable == nil,
+              let tier = account.tier(at: now, full: account.effectiveThreshold(proxyThreshold: threshold))
+        else { return false }
+        return tier != .full
+    }
+
+    public func isExhausted(at now: Date) -> Bool {
+        !accounts.isEmpty && accounts.allSatisfy {
+            $0.tier(at: now, full: $0.effectiveThreshold(proxyThreshold: threshold)) == .full
         }
     }
 

@@ -115,21 +115,21 @@ extension AppModel {
                                     color: fresh ? color : .tertiaryLabelColor,
                                     routed: account.routing || liveBilling)
                 }
-                return GlyphGroup(bars: bars, pooled: section.provider == .claude)
+                return GlyphGroup(bars: bars, pooled: section.pooled)
             }
         case .lanes:
             let runOutByID = Dictionary(uniqueKeysWithValues: globalRunOut.lanes.map { ($0.id, $0) })
             return providerSections.map { section in
-                if section.provider == .claude {
-                    let lane = lanes.first { $0.provider == .claude }
+                if section.pooled {
+                    let lane = lanes.first { $0.provider == section.provider }
                     let routedAccount = section.accounts.first(where: \.routing) ?? section.accounts.first
                     let routedIdentity = routedAccount.map { identity($0.id) }
-                    let allExhausted = summary.exhausted
+                    let allExhausted = lane?.isExhausted(at: now) == true
                     let anyBilling = lane?.billingAccounts.contains { isLiveBilling($0) } ?? false
                     let anyPaidFallback = lane?.paidFallbackAccounts.contains { isLivePaidFallback($0) } ?? false
                     let weeklyUsed = lane?.weeklyUsed(at: now)
                     let fraction = allExhausted ? 1.0 : weeklyUsed.map { $0 / 100 }
-                    let runOutState = runOutByID["claude"]?.runOut?.state
+                    let runOutState = lane.flatMap { runOutByID[$0.id]?.runOut?.state }
                     let color: NSColor
                     if weeklyUsed == nil {
                         color = .tertiaryLabelColor
@@ -143,7 +143,7 @@ extension AppModel {
                         color = NSColor(hex: routedIdentity?.color ?? AppConfig.palette[0])
                     }
                     return GlyphGroup(
-                        bars: [GlyphBar(fraction: fraction, color: color, routed: proxy.up)],
+                        bars: [GlyphBar(fraction: fraction, color: color, routed: proxy.up && routedAccount?.routing == true)],
                         pooled: true
                     )
                 }
@@ -225,7 +225,7 @@ extension AppModel {
     /// One line on a lane's work-week run-out, for tooltips.
     func runOutSentence(_ runOut: PoolRunOut, laneTitle: String = "Claude pool") -> String {
         let target = Format.dayTime(runOut.target)
-        let unit = laneTitle == "Claude pool" ? "pts" : "%"
+        let unit = laneTitle.hasSuffix(" pool") ? "pts" : "%"
         let pace = String(format: "%.1f %@ per work hour", runOut.ratePerWorkHour, unit)
         if runOut.state == .idle { return "\(laneTitle) is idle" }
         guard let at = runOut.at else { return "\(laneTitle) lasts past \(target) and the week after (\(pace))" }
@@ -243,9 +243,18 @@ extension AppModel {
         case .bars:
             return NSAttributedString()
         case .barsAndPercent:
-            if menuBarGrouping == .lanes, let claude = lanes.first(where: { $0.provider == .claude }),
-               let used = claude.weeklyUsed(at: now) {
-                return NSAttributedString(string: " \(shown(used))%", attributes: plain)
+            if menuBarGrouping == .lanes {
+                let pools = lanes.filter { $0.kind.isPooled }
+                if pools.count > 1 {
+                    let values = pools.map { lane in
+                        let number = lane.weeklyUsed(at: now).map { "\(shown($0))%" } ?? "?"
+                        return " \(shortTag(for: lane)) \(number)"
+                    }
+                    return NSAttributedString(string: values.joined(), attributes: plain)
+                }
+                if let used = pools.first?.weeklyUsed(at: now) {
+                    return NSAttributedString(string: " \(shown(used))%", attributes: plain)
+                }
             }
             let routed = accounts.first(where: \.routing) ?? accounts.first
             guard let routed, let peak = routed.peak, !routed.isStale(at: now) else {
@@ -275,7 +284,7 @@ extension AppModel {
             let header: String
             switch section.provider {
             case .claude: header = "Claude (TeamClaude)"
-            case .codex: header = "Codex (Direct)"
+            case .codex: header = section.pooled ? "Codex (TeamClaude)" : "Codex (Direct)"
             case .google: header = "Google AI (Direct)"
             }
             let parts = section.accounts.map { account -> String in
@@ -305,7 +314,7 @@ extension AppModel {
         }
         for entry in globalRunOut.lanes {
             guard let r = entry.runOut, r.state != .idle else { continue }
-            let title = entry.lane.provider == .claude ? "Claude pool" : entry.lane.title
+            let title = entry.lane.kind.isPooled ? "\(entry.lane.title) pool" : entry.lane.title
             lines.append(runOutSentence(r, laneTitle: title))
         }
         for signIn in signIns where signIn.stage(at: now) > .ok {

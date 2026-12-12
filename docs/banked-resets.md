@@ -3,7 +3,10 @@
 A banked reset clears an account's limits before their own reset. The Usage tab counts them per
 account with the earliest expiry, and each account's detail view shows what it holds.
 
-- **Codex**: the detail view lists each reset with its expiry. **Use a Reset…** asks for
+- **Pooled Codex** shows the reset count reported by TeamClaude for each subscription.
+  Use TeamClaude's Resets panel to spend one. The direct CLI only knows its own login,
+  so these counts are read-only on the Mac and iPhone.
+- **Direct Codex** lists each reset with its expiry. **Use a Reset…** asks for
   confirmation, then spends the one that expires first through the Codex app server
   (`account/rateLimitResetCredit/consume`). A spend cannot be undone. When no limit is reached,
   Codex answers that there is nothing to reset and spends nothing. When no answer arrives, the
@@ -23,8 +26,8 @@ account with the earliest expiry, and each account's detail view shows what it h
 Runout Bar uses TeamClaude's control-plane HTTP routes (`/teamclaude/resets`,
 `/teamclaude/resets/read`, `/teamclaude/resets/redeem`, or `/teamrouter/resets*` when configured):
 
-- Runout Bar never reads TeamClaude's OAuth tokens or account list, and never imports internal
-  modules from TeamClaude's `src/` directory.
+- The reset flow uses the proxy's control API. It needs no subscription tokens or internal
+  TeamClaude modules. See [Codex pooling](codex-pooling.md) for separate provider settings.
 - Loopback requests use TeamClaude's local exemption by default; if your proxy sets
   `proxy.trustLoopback: false` or runs on another host, the reset card and Sources tab offer
   **Use Local Key** on `401` (copies only `proxy.apiKey` from your local TeamRouter/TeamClaude
