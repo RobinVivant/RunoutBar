@@ -61,9 +61,12 @@ Install the Codex CLI and use a local proxy. TeamClaude describes
    You can also run `teamclaude login --codex` in Terminal. The separate `codex login` doesn't count.
 2. Leave **Automatic** on. With two or more enabled subscriptions, the pool becomes **active**
    on refresh. If both are already configured, skip straight to this step.
-3. Open a new `codex` session. TeamClaude rotates requests as limits approach. **Usage** shows
-   each account, the next route and one combined Codex runway on your Mac and paired iPhone.
-   Existing sessions keep their provider.
+3. Start a **new** `codex` thread or session. TeamClaude rotates requests as limits approach.
+   **Usage** shows each account, the next route and one combined Codex runway on your Mac and paired
+   iPhone. Previously created threads keep the `openai` provider saved when they started. If a local
+   Codex subscription shares an email with a Claude subscription, Runout Bar automatically gives the
+   Codex entry a unique TeamClaude name (`<name> (Codex)`) so manual routing and banked resets work
+   for both providers.
 
 If the proxy requires a key, use TeamClaude 1.1.34 or later. Runout Bar creates a dedicated
 inference-only key and saves it in owner-only Codex settings. The admin key and subscription
@@ -179,9 +182,10 @@ The iOS screenshots show the built-in [demo mode](#try-it-without-an-account) (`
   widgets with an interactive Refresh intent and shared App Group cache (updated silently on push via
   `UNNotificationServiceExtension`), plus Dynamic Island / Lock Screen Live Activities when paying
   extra usage or when work-week runway turns critical.
-- **Remote controls**: switch TeamClaude routing, toggle `allowExtraUsage` / set monthly `maxSpend`
-  caps, restart the TeamClaude proxy, edit manual renewal/cancellation subscription dates, and spend
-  banked direct Codex or Claude resets with Face ID and confirmation. Pooled Codex resets are read-only.
+- **Remote controls**: switch TeamClaude routing (Claude and pooled Codex), toggle
+  `allowExtraUsage` / set monthly `maxSpend` caps, restart the TeamClaude proxy, edit manual
+  renewal/cancellation subscription dates, and spend banked Claude, direct Codex, or pooled Codex
+  resets with Face ID and confirmation.
 - **Direct APNs & local expiry alerts**: configure your own Apple Developer APNs `.p8` key on your
   Mac for direct HTTP/2 push delivery (`low remaining %`, work-week runway, under-utilization
   nudges, prepaid credit balance, subscription renewals/cancellations, banked reset expiry, sign-in
@@ -236,9 +240,9 @@ iOS/scripts/install.sh
   clear a monthly `maxSpend` cap, and reload TeamClaude live after confirming. Anthropic API-key
   accounts (`type: "apikey"`) are kept separate from the subscription runway and show their
   `accounts[].credit` balance and cycle renewal.
-- **Banked resets** clear an account's limits early. You can spend a Claude or direct Codex
-  reset after confirmation. A spend cannot be undone. Pooled Codex counts are read-only.
-  Calls to Anthropic go through one queue that waits out rate limits and shows the
+- **Banked resets** clear an account's limits early. You can list and spend a Claude, pooled Codex,
+  or direct Codex reset after confirmation (and Face ID on iPhone). A spend cannot be undone.
+  Proxy reset calls go through per-provider queues that wait out rate limits and show the
   wait. See [docs/banked-resets.md](docs/banked-resets.md).
 - **Sign-ins**: a Claude sign-in ends a fixed time after its login, about 30 days, and the
   account then leaves rotation and its readings stop. TeamClaude reports the end date, and the

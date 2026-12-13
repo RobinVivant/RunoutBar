@@ -10,8 +10,10 @@ and rotates as limits approach. Claude and Codex have separate quotas and routes
    TeamClaude on first launch. A proxy that requires a key needs version 1.1.34 or later.
 2. Choose **Sources > Codex pool > Add Codex**. Sign in to the ChatGPT account you want to add.
    Repeat for each subscription. You can also run `teamclaude login --codex` in Terminal.
-3. Leave **Automatic** on. When **active** appears, open a new `codex` session. Existing
-   processes may need to restart to pick up the new default.
+3. Leave **Automatic** on. When **active** appears, start a **new** `codex` thread/session.
+   Existing processes and previously saved threads keep the `model_provider` recorded when they
+   were created (typically `openai`), because Codex forbids overriding the built-in `openai`
+   provider ID.
 
 The regular refresh runs every minute. Runout Bar counts enabled Codex OAuth subscriptions
 in the local proxy config and requests a reload if the live count differs and either count
@@ -22,8 +24,12 @@ With one subscription or none, the direct CLI supplies usage and banked resets. 
 the Usage tab shows each subscription's windows and one Codex runway. A single full subscription
 can hand off to another with room. The routing badge shows TeamClaude's default for a new request.
 Model-specific routes and existing sessions can use a different account. To prefer an account, use
-the menu under **Codex pool**. TeamClaude can only switch by name, so a duplicate name disables
-that action and name-based reset controls. Automatic rotation still works.
+the menu under **Codex pool** or **Route here** in the account view (on Mac or iPhone). TeamClaude
+resolves switches and banked resets by account name across all providers, so when a local Codex
+entry shares a name with a Claude entry (for example the same email), Runout Bar automatically
+renames the local Codex entry to `<name> (Codex)` in TeamClaude's config and reloads the proxy
+while keeping the clean display name in the UI. Remote or duplicate non-Codex names still disable
+name-based controls until made unique. Automatic rotation always works.
 
 ## What changes on this Mac
 

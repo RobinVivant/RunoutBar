@@ -114,6 +114,43 @@ public struct CodexRouting {
         }
     }
 
+    /// True when the running proxy reports a name collision involving a Codex account.
+    public static func hasCodexNameCollision(accounts: [AccountSnapshot], proxy: ProxySnapshot) -> Bool {
+        guard !proxy.codexSignIns.isEmpty, accounts.contains(where: \.ambiguousRoute) else { return false }
+        func normalized(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        var codexNames: Set<String> = []
+        for signIn in proxy.codexSignIns {
+            let key = normalized(signIn.account)
+            guard !key.isEmpty else { continue }
+            if !codexNames.insert(key).inserted { return true }
+        }
+        return accounts.contains { $0.provider == .claude && codexNames.contains(normalized($0.id)) }
+            || accounts.contains { $0.isPooledCodex && $0.ambiguousRoute }
+    }
+
+    /// Rename colliding local Codex entries (`<name> (Codex)`) and reload the local proxy so
+    /// manual switching and banked resets work unambiguously for both Claude and Codex accounts.
+    public static func disambiguateAccountNames(config: AppConfig, proxy: ProxySnapshot,
+                                                accounts: [AccountSnapshot], automatic: Bool,
+                                                environment: [String: String]) async -> Bool {
+        guard automatic, proxy.up, !config.teamClaudeDisabled, !config.codexDisabled,
+              hasCodexNameCollision(accounts: accounts, proxy: proxy),
+              let local = LocalTeamClaudeProxy(dashboard: config.dashboard, port: proxy.port, environment: environment)
+        else { return false }
+        defer { local.session.invalidateAndCancel() }
+        do {
+            let file = try local.clientFile()
+            _ = try file.disambiguateCodexNames()
+            let needsKey = try await local.access() == .keyRequired
+            try await local.reload(file: needsKey ? file : nil)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func read() async throws -> CodexProviderSettings {
         try await CodexProviderSettings.read(cli: cli, environment: environment)
     }

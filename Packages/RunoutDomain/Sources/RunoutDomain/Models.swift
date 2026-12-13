@@ -521,7 +521,9 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
     public var isDirectCodex: Bool { provider == .codex && id == AccountDefaults.codexKey }
     public var isPooledCodex: Bool { provider == .codex && id.hasPrefix(AccountDefaults.codexPoolPrefix) }
     public var usesTeamClaude: Bool { provider == .claude || isPooledCodex }
-    /// Reads and claims use TeamClaude's name-only control API, just like manual switches.
+    /// Reads and claims use TeamClaude's name-only control API for both Claude and pooled Codex accounts.
+    public var canManageProxyResets: Bool { usesTeamClaude && !isApiKey && !ambiguousRoute }
+    /// Legacy alias for Claude-only callers; pooled Codex accounts use `canManageProxyResets`.
     public var canManageClaudeResets: Bool { provider == .claude && !isApiKey && !ambiguousRoute }
 
     /// Only pass a name reported by the proxy to its CLI. A duplicate could move the other provider instead.

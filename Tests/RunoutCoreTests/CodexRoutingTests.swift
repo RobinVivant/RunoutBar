@@ -416,6 +416,80 @@ import Testing
         #expect(!restored.contains(key) && !restored.contains("runout_teamclaude"))
     }
 
+    @Test func disambiguateCodexNamesRenamesOnlyCollidingCodexEntriesAndReloadsProxy() async throws {
+        let server = try await Self.protectedProxy()
+        defer { server.stop() }
+        let home = try Home(port: Int(server.port))
+        defer { home.remove() }
+        let raw = """
+        {
+          "proxy": {"port": \(server.port), "apiKey": "test-operator", "trustLoopback": false},
+          "accounts": [
+            {"provider":"anthropic","type":"oauth","name":"ada@example.com","accessToken":"claude-tok"},
+            {"provider":"anthropic","type":"oauth","name":"ada@example.com (Codex)","accessToken":"taken-tok"},
+            {"provider":"anthropic","type":"oauth","name":"bob@example.com","accessToken":"bob-claude"},
+            {"provider":"codex","type":"oauth","name":"ada@example.com","accountId":"acc-1","accessToken":"codex-1"},
+            {"provider":"codex","type":"oauth","name":"ada@example.com","accountId":"acc-2","accessToken":"codex-2"},
+            {"provider":"codex","type":"oauth","name":"bob@example.com","accountId":"acc-3","accessToken":"codex-3"},
+            {"provider":"codex","type":"oauth","name":"unique@example.com","accountId":"acc-4","accessToken":"codex-4"}
+          ],
+          "routes": [
+            {"name":"claude-route","accounts":["ada@example.com"]},
+            {"name":"codex-route","provider":"codex","accounts":["bob@example.com","unique@example.com"]}
+          ]
+        }
+        """
+        try Data(raw.utf8).write(to: home.proxyFile)
+
+        let file = TeamClaudeClientKey(file: home.proxyFile, port: Int(server.port))
+        #expect(try file.disambiguateCodexNames() == true)
+        #expect(try file.disambiguateCodexNames() == false)
+
+        let updated = try home.proxyData()
+        let accounts = try #require(updated["accounts"]?.array)
+        #expect(accounts[0]["name"]?.string == "ada@example.com")
+        #expect(accounts[0]["accessToken"]?.string == "claude-tok")
+        #expect(accounts[1]["name"]?.string == "ada@example.com (Codex)")
+        #expect(accounts[2]["name"]?.string == "bob@example.com")
+        #expect(accounts[3]["name"]?.string == "ada@example.com (Codex 2)")
+        #expect(accounts[3]["accessToken"]?.string == "codex-1")
+        #expect(accounts[4]["name"]?.string == "ada@example.com (Codex 3)")
+        #expect(accounts[4]["accessToken"]?.string == "codex-2")
+        #expect(accounts[5]["name"]?.string == "bob@example.com (Codex)")
+        #expect(accounts[5]["accessToken"]?.string == "codex-3")
+        #expect(accounts[6]["name"]?.string == "unique@example.com")
+        let routes = try #require(updated["routes"]?.array)
+        #expect(routes[0]["accounts"]?.array?.compactMap(\.string) == ["ada@example.com"])
+        #expect(routes[1]["accounts"]?.array?.compactMap(\.string) == ["bob@example.com (Codex)", "unique@example.com"])
+        let attrs = try FileManager.default.attributesOfItem(atPath: home.proxyFile.path)
+        #expect(attrs[.posixPermissions] as? Int == 0o600)
+
+        // End-to-end disambiguateAccountNames also recovers an already-renamed config by reloading the proxy.
+        var liveClaude = AccountSnapshot(id: "ada@example.com", provider: .claude)
+        liveClaude.ambiguousRoute = true
+        var liveCodex = AccountSnapshot(id: "codex:ada@example.com", provider: .codex)
+        liveCodex.ambiguousRoute = true
+        liveCodex.signIn = SignIn(holder: .teamclaudeCodex, account: "ada@example.com")
+        var proxy = home.proxy(2)
+        proxy.codexSignIns = [
+            SignIn(holder: .teamclaudeCodex, account: "ada@example.com"),
+            SignIn(holder: .teamclaudeCodex, account: "unique@example.com"),
+        ]
+        #expect(CodexRouting.hasCodexNameCollision(accounts: [liveClaude, liveCodex], proxy: proxy))
+        let reloaded = await CodexRouting.disambiguateAccountNames(
+            config: home.config, proxy: proxy, accounts: [liveClaude, liveCodex],
+            automatic: true, environment: home.environment)
+        #expect(reloaded == true)
+        var sawReload = false
+        while let req = await server.nextRequest() {
+            if req.method == "POST", req.path == "/teamclaude/reload", req.headers["x-api-key"] == "test-operator" {
+                sawReload = true
+                break
+            }
+        }
+        #expect(sawReload)
+    }
+
     private static func protectedProxy() async throws -> TeamClaudePoolTests.StubServer {
         try await TeamClaudePoolTests.StubServer { req in
             let key = req.headers["x-api-key"]
