@@ -18,6 +18,13 @@ public enum TeamClaudeStatus {
         func normalized(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         let names = Dictionary(grouping: accounts.compactMap { $0["name"]?.string }, by: normalized)
         let codexNames = accounts.filter { $0["provider"]?.string == "codex" }.compactMap { $0["name"]?.string }
+        let enabledCodexOAuthNames = accounts.compactMap { account -> String? in
+            guard account["disabled"]?.bool != true,
+                  account["provider"]?.string == "codex",
+                  account["type"]?.string == "oauth",
+                  let name = account["name"]?.string, !normalized(name).isEmpty else { return nil }
+            return name
+        }
         var usedIDs = Set(accounts.compactMap { $0["provider"]?.string == "anthropic" ? $0["name"]?.string : nil })
 
         var snapshots: [AccountSnapshot] = []
@@ -52,7 +59,8 @@ public enum TeamClaudeStatus {
             }
             var snapshot = proxyAccount(id: id, name: name, provider: isCodex ? .codex : .claude,
                                         account: account, probe: probe, threshold: threshold,
-                                        fleetThresholds: fleetThresholds, config: config)
+                                        fleetThresholds: fleetThresholds, config: config,
+                                        codexDisplayNames: enabledCodexOAuthNames)
             snapshot.ambiguousRoute = (names[normalized(name)]?.count ?? 0) > 1
             // The cursor can stay on a just-spent subscription until the next request.
             // The proxy's preview accounts for fallback and can explicitly report no target.
@@ -118,12 +126,28 @@ public enum TeamClaudeStatus {
         case invalidAccount
     }
 
+    static func codexDisplayTitle(_ name: String, among codexNames: [String]) -> String {
+        let suffix = " (Codex)"
+        guard name.hasSuffix(suffix) else { return name }
+        let base = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { return name }
+        let baseKey = base.lowercased()
+        let matches = codexNames.count { candidate in
+            let stripped = candidate.hasSuffix(suffix)
+                ? String(candidate.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                : candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            return stripped.lowercased() == baseKey
+        }
+        return matches == 1 ? base : name
+    }
+
     static func proxyAccount(id: String, name: String, provider: Provider, account: JSONValue, probe: JSONValue?,
-                             threshold: Double, fleetThresholds: JSONValue?, config: AppConfig) -> AccountSnapshot {
+                             threshold: Double, fleetThresholds: JSONValue?, config: AppConfig,
+                             codexDisplayNames: [String] = []) -> AccountSnapshot {
         let quota = account["quota"] ?? .object([:])
         var snapshot = AccountSnapshot(id: id, provider: provider)
         if provider == .codex {
-            snapshot.title = name
+            snapshot.title = codexDisplayTitle(name, among: codexDisplayNames)
             snapshot.plan = quota["planType"]?.string.map(Codex.planName)
         }
         let isApiKey = account["type"]?.string == "apikey"

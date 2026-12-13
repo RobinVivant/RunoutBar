@@ -1,6 +1,6 @@
 import Foundation
 
-/// Reads and spends banked Claude resets through the running proxy's control routes
+/// Reads and spends banked Claude and pooled Codex resets through the running proxy's control routes
 /// (`GET /teamclaude/resets`, `POST /teamclaude/resets/read`, `POST /teamclaude/resets/redeem`,
 /// and their `/teamrouter/...` aliases) without importing internal modules or reading tokens.
 public enum ClaudeResets {
@@ -80,7 +80,15 @@ public enum ClaudeResets {
     }
 
     public static func parseDetails(_ details: JSONValue, readableAt: Date? = nil,
+                                    defaultProvider: Provider = .claude,
                                     now: Date) throws -> ClaudeResetStatus {
+        let provider: Provider
+        switch details["provider"]?.string {
+        case "codex": provider = .codex
+        case "claude": provider = .claude
+        default: provider = defaultProvider
+        }
+        let upstreamName = provider == .codex ? "Codex" : "Anthropic"
         let ineligibleReason = details["ineligibleReason"]?.string
         let eligible = details["eligible"]?.bool ?? (ineligibleReason == nil)
         let next = details["nextGrantId"]?.string
@@ -93,9 +101,10 @@ public enum ClaudeResets {
             let usableNow = grant["usableNow"]?.bool ?? (serverBlocked == nil)
             let paused = grant["paused"]?.bool ?? false
             let isNext = (grant["next"]?.bool == true) || (id == next)
+            let defaultKind: ClaudeResetGrant.Kind = provider == .codex ? .codex : .weekly
             return ClaudeResetGrant(
                 id: id,
-                kind: ClaudeResetGrant.Kind(rawValue: grant["kind"]?.string ?? "") ?? .weekly,
+                kind: ClaudeResetGrant.Kind(rawValue: grant["kind"]?.string ?? "") ?? defaultKind,
                 label: grant["label"]?.string,
                 resetsLeft: grant["resetsLeft"]?.int ?? 0,
                 resetsTotal: grant["resetsTotal"]?.int,
@@ -111,11 +120,12 @@ public enum ClaudeResets {
         }
         if let errorText, !errorText.isEmpty, grants.isEmpty {
             let limited = errorText.contains("429") || retryAt != nil
-            throw Failure(message: limited ? "Anthropic rate-limited the read" : errorText,
+            throw Failure(message: limited ? "\(upstreamName) rate-limited the read" : errorText,
                           retryAt: retryAt ?? readableAt, sent: false, rateLimited: limited)
         }
         let readAt = date(fromMillis: details["seenAt"]) ?? now
         return ClaudeResetStatus(
+            provider: provider,
             eligible: eligible,
             ineligibleReason: ineligibleReason,
             atLimit: details["atLimit"]?.bool == true,
@@ -170,8 +180,9 @@ public enum ClaudeResets {
         return text
     }
 
-    public static func parseRedeem(status: Int, json: JSONValue?) throws -> Verdict {
+    public static func parseRedeem(status: Int, json: JSONValue?, provider: Provider = .claude) throws -> Verdict {
         let rawError = json?["error"]?.string ?? json?["error"]?["message"]?.string
+        let upstreamName = provider == .codex ? "Codex" : "Anthropic"
         switch status {
         case 200:
             guard json?["ok"]?.bool == true, json?["redeemed"]?.bool == true else {
@@ -179,13 +190,14 @@ public enum ClaudeResets {
             }
             let cleared = json?["cleared"]?.array?.compactMap(\.string) ?? []
             let left = json?["resetsLeft"]?.int
-            let replay = json?["result"]?.string == "already_used"
+            let result = json?["result"]?.string
+            let replay = result == "already_used" || result == "already_redeemed"
             return .spent(cleared: cleared, resetsLeft: left, replay: replay)
         case 409:
             let message = stripManualPrefix(rawError ?? "The proxy declined the reset")
             return .declined(message)
         case 502:
-            throw Failure(message: rawError ?? "No verdict from Anthropic", sent: true)
+            throw Failure(message: rawError ?? "No verdict from \(upstreamName)", sent: true)
         case 401:
             throw Failure(message: apiKeyRequiredMessage, sent: false, authRequired: true)
         case 400, 403, 404, 413, 501:
@@ -195,8 +207,8 @@ public enum ClaudeResets {
         }
     }
 
-    /// Read all cached Claude reset listings held in memory by the proxy (`GET /teamclaude/resets`).
-    /// Sends no request upstream to Anthropic.
+    /// Read all cached Claude and Codex reset listings held in memory by the proxy (`GET /teamclaude/resets`).
+    /// Sends no request upstream. Codex entries are keyed by `codex:<account>` to match `AccountSnapshot.id`.
     public static func fetchCached(dashboard: String, port: Int? = nil, apiKey: String? = nil,
                                    session: URLSession = .shared, now: Date = Date(),
                                    timeout: TimeInterval = 15) async throws -> [String: ClaudeResetStatus] {
@@ -206,43 +218,48 @@ public enum ClaudeResets {
         try ensureSuccess(status: status, json: json)
         var result: [String: ClaudeResetStatus] = [:]
         for entry in json?["accounts"]?.array ?? [] {
-            guard entry["provider"]?.string == "claude",
+            guard let rawProvider = entry["provider"]?.string,
+                  rawProvider == "claude" || rawProvider == "codex",
                   let name = entry["account"]?.string, !name.isEmpty,
                   let details = entry["details"], details.object != nil else { continue }
+            let provider: Provider = rawProvider == "codex" ? .codex : .claude
+            let accountID = provider == .codex ? AccountDefaults.codexPoolPrefix + name : name
             let readable = date(fromMillis: entry["readableAt"])
-            if let parsed = try? parseDetails(details, readableAt: readable, now: now) {
-                result[name] = parsed
+            if let parsed = try? parseDetails(details, readableAt: readable, defaultProvider: provider, now: now) {
+                result[accountID] = parsed
             }
         }
         return result
     }
 
-    /// Read one Claude account's resets through the proxy (`POST /teamclaude/resets/read`). Spends nothing.
+    /// Read one pooled account's resets through the proxy (`POST /teamclaude/resets/read`). Spends nothing.
     public static func list(dashboard: String, port: Int? = nil, apiKey: String? = nil,
-                            account: String, session: URLSession = .shared, now: Date = Date(),
-                            timeout: TimeInterval = 30) async throws -> ClaudeResetStatus {
+                            account: String, provider: Provider = .claude, session: URLSession = .shared,
+                            now: Date = Date(), timeout: TimeInterval = 30) async throws -> ClaudeResetStatus {
         let (status, json) = try await requestJSON(
             dashboard: dashboard, port: port, apiKey: apiKey, route: "resets/read", method: "POST",
             body: ["account": account], session: session, timeout: timeout, sentOnTransportError: false)
-        try ensureSuccess(status: status, json: json)
+        try ensureSuccess(status: status, json: json, provider: provider)
         guard let details = json?["details"], details.object != nil else {
             throw Failure(message: json?["error"]?.string ?? "The proxy returned no reset status", sent: false)
         }
-        return try parseDetails(details, readableAt: date(fromMillis: json?["readableAt"]), now: now)
+        return try parseDetails(details, readableAt: date(fromMillis: json?["readableAt"]),
+                                defaultProvider: provider, now: now)
     }
 
-    /// Spend one banked Claude reset through the proxy (`POST /teamclaude/resets/redeem`). Cannot be undone.
+    /// Spend one banked reset through the proxy (`POST /teamclaude/resets/redeem`). Cannot be undone.
     public static func claim(dashboard: String, port: Int? = nil, apiKey: String? = nil,
-                             account: String, grantID: String, session: URLSession = .shared,
-                             timeout: TimeInterval = 45) async throws -> Verdict {
-        guard grantID.range(of: #"^[a-z0-9_-]{1,40}$"#, options: .regularExpression) != nil else {
+                             account: String, grantID: String, provider: Provider = .claude,
+                             session: URLSession = .shared, timeout: TimeInterval = 45) async throws -> Verdict {
+        let pattern = provider == .codex ? #"^[A-Za-z0-9._:-]{1,128}$"# : #"^[a-z0-9_-]{1,40}$"#
+        guard grantID.range(of: pattern, options: .regularExpression) != nil else {
             throw Failure(message: "malformed reset id", sent: false)
         }
         let (status, json) = try await requestJSON(
             dashboard: dashboard, port: port, apiKey: apiKey, route: "resets/redeem", method: "POST",
             body: ["account": account, "grantId": grantID], session: session, timeout: timeout,
             sentOnTransportError: true)
-        return try parseRedeem(status: status, json: json)
+        return try parseRedeem(status: status, json: json, provider: provider)
     }
 
     private static func requestJSON(dashboard: String, port: Int?, apiKey: String?, route: String,
@@ -277,14 +294,15 @@ public enum ClaudeResets {
         return (http.statusCode, parsed)
     }
 
-    private static func ensureSuccess(status: Int, json: JSONValue?) throws {
+    private static func ensureSuccess(status: Int, json: JSONValue?, provider: Provider = .claude) throws {
         if status == 401 {
             throw Failure(message: apiKeyRequiredMessage, sent: false, authRequired: true)
         }
         let message = json?["error"]?.string ?? json?["error"]?["message"]?.string
         let retryAt = date(fromMillis: json?["retryAt"]) ?? date(fromMillis: json?["details"]?["retryAt"])
         if status == 429 {
-            throw Failure(message: "Anthropic rate-limited the read", retryAt: retryAt, sent: false, rateLimited: true)
+            let upstreamName = provider == .codex ? "Codex" : "Anthropic"
+            throw Failure(message: "\(upstreamName) rate-limited the read", retryAt: retryAt, sent: false, rateLimited: true)
         }
         guard status == 200, json?["ok"]?.bool == true else {
             throw Failure(message: message ?? "The proxy returned HTTP \(status)", retryAt: retryAt, sent: false)

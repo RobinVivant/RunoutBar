@@ -131,4 +131,56 @@ import Testing
         #expect(widget.warningText?.hasPrefix("Codex · a") == true)
         #expect(widget.lanes.map(\.id) == ["claude", "codex"])
     }
+
+    @Test func disambiguatedCodexNamesAllowRoutingResetsAndCleanLabels() throws {
+        let data = Data("""
+        {
+          "currentIndexes": {"anthropic": 0, "codex": 2},
+          "currentAccounts": {"anthropic": "ada@example.com", "codex": "studio@example.com (Codex)"},
+          "defaultTargets": {"anthropic": "ada@example.com", "codex": "studio@example.com (Codex)"},
+          "accounts": [
+            {"provider":"anthropic","type":"oauth","name":"ada@example.com"},
+            {"provider":"codex","type":"oauth","name":"ada@example.com (Codex)",
+             "quota":{"sessionWindowStated":false,"unified7d":1,"unified7dSeenAt":1800000000000,
+                      "resetCredits":{"available":1,"applicable":1}}},
+            {"provider":"codex","type":"oauth","name":"studio@example.com (Codex)",
+             "quota":{"sessionWindowStated":false,"unified7d":0.05,"unified7dSeenAt":1800000000000}}
+          ]
+        }
+        """.utf8)
+        let (accounts, proxy) = try TeamClaudeStatus.parse(data, config: AppConfig())
+        #expect(accounts.count == 3)
+        #expect(accounts.allSatisfy { !$0.ambiguousRoute })
+        #expect(accounts.allSatisfy { $0.canManageProxyResets })
+        #expect(accounts[0].switchName == "ada@example.com")
+        #expect(accounts[1].id == "codex:ada@example.com (Codex)")
+        #expect(accounts[1].switchName == "ada@example.com (Codex)")
+        #expect(accounts[1].title == "ada@example.com")
+        #expect(accounts[2].id == "codex:studio@example.com (Codex)")
+        #expect(accounts[2].switchName == "studio@example.com (Codex)")
+        #expect(accounts[2].title == "studio@example.com")
+        #expect(accounts[2].routing)
+        #expect(!CodexRouting.hasCodexNameCollision(accounts: accounts, proxy: proxy))
+
+        var cfg = AppConfig()
+        cfg.accounts["codex:ada@example.com"] = AccountStyle(letter: "A", label: "Work Codex", color: "#30d1b2")
+        let styled = cfg.identity(for: accounts[1].id, provider: .codex, index: 1, title: accounts[1].title)
+        #expect(styled.label == "Work Codex")
+        #expect(styled.color == "#30d1b2")
+        let signIn = try #require(accounts[1].signIn)
+        #expect(Alerts.signInTitle(signIn, accounts: accounts) { id in
+            let row = accounts.first { $0.id == id }
+            return cfg.identity(for: id, provider: row?.provider ?? .codex, index: 1, title: row?.title).label
+        } == "Codex · Work Codex")
+
+        // When two Codex entries would collapse to the same stripped name, keep their distinguishing suffix.
+        let dupeCodex = Data("""
+        {"accounts":[
+          {"provider":"codex","type":"oauth","name":"ada@example.com"},
+          {"provider":"codex","type":"oauth","name":"ada@example.com (Codex)"}
+        ]}
+        """.utf8)
+        let (dupeRows, _) = try TeamClaudeStatus.parse(dupeCodex, config: AppConfig())
+        #expect(dupeRows.map(\.title) == ["ada@example.com", "ada@example.com (Codex)"])
+    }
 }

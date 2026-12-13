@@ -208,9 +208,22 @@ enum DemoData {
         return history
     }
 
-    /// What Anthropic would list for the personal account.
-    static func resets(now: Date) -> ClaudeResetStatus? {
+    /// What TeamClaude would list for a demo Claude or pooled Codex account.
+    static func resets(now: Date, provider: Provider = .claude) -> ClaudeResetStatus? {
         func millis(_ days: Double) -> Double { now.addingTimeInterval(days * 86_400).timeIntervalSince1970 * 1000 }
+        if provider == .codex {
+            let json = """
+            {"ok": true, "details": {"provider": "codex", "atLimit": false, "exhausted": [], "seenAt": \(millis(0)),
+             "grants": [
+              {"id": "RateLimitResetCredit_demo1", "kind": "codex", "label": "Weekly reset", "resetsLeft": 1,
+               "resetsTotal": null, "clears": [], "endsAt": \(millis(12)), "next": false, "blocked": null,
+               "warnings": ["weekly window is not exhausted"]},
+              {"id": "RateLimitResetCredit_demo2", "kind": "codex", "label": "Weekly reset", "resetsLeft": 1,
+               "resetsTotal": null, "clears": [], "endsAt": \(millis(33)), "next": false, "blocked": null,
+               "warnings": ["weekly window is not exhausted"]}]}}
+            """
+            return try? ClaudeResets.parseStatus(JSONValue.parse(Data(json.utf8)), now: now)
+        }
         let json = """
         {"ok": true, "eligible": true, "atLimit": false, "exhausted": [], "nextGrantId": "demo-weekly", "grants": [
           {"id": "demo-weekly", "kind": "weekly", "resetsLeft": 1, "resetsTotal": 1,
