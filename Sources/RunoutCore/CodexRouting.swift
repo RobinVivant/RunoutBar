@@ -59,6 +59,9 @@ public struct CodexRouting {
                     if !needsKey {
                         try await router.verify(settings, receipt: receipt, local: local)
                         if receipt.phase != .installed { try router.save(receipt, phase: .installed) }
+                        CodexThreadProviderSync.migrate(codexConfigFile: settings.file,
+                                                        from: CodexThreadProviderSync.openAIProvider,
+                                                        to: CodexProviderSettings.providerID)
                         return .pooled
                     }
                 }
@@ -206,6 +209,9 @@ public struct CodexRouting {
             throw error
         }
         try save(receipt, phase: .installed)
+        CodexThreadProviderSync.migrate(codexConfigFile: settings.file,
+                                        from: CodexThreadProviderSync.openAIProvider,
+                                        to: CodexProviderSettings.providerID)
         return .pooled
     }
 
@@ -242,6 +248,9 @@ public struct CodexRouting {
             try await CodexProviderSettings.write(settings.restoreParams(explicit: receipt.explicitOpenAI),
                                                    cli: cli, environment: environment)
         }
+        CodexThreadProviderSync.migrate(codexConfigFile: receipt.codexFile,
+                                        from: CodexProviderSettings.providerID,
+                                        to: CodexThreadProviderSync.openAIProvider)
         if let fingerprint = receipt.fingerprint {
             // On opt-out the status command may already be disabled. Only use the recorded local
             // endpoint for cleanup, and only with the same file and a matching current port.

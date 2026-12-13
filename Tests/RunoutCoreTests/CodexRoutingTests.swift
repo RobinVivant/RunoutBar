@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import RunoutCore
 
@@ -488,6 +489,66 @@ import Testing
             }
         }
         #expect(sawReload)
+    }
+
+    @Test func threadProviderSyncMigratesOnlyOpenAIAndRevertsCleanly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-thread-sync-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configPath = dir.appendingPathComponent("config.toml").path
+        let stateDB = dir.appendingPathComponent("state_5.sqlite").path
+        let logsDB = dir.appendingPathComponent("logs_2.sqlite").path
+        let externalDB = dir.appendingPathComponent("external.sqlite").path
+        let symlinkDB = dir.appendingPathComponent("state_9.sqlite").path
+
+        func createDB(_ path: String, rows: [(String, String)]) throws {
+            var db: OpaquePointer?
+            try #require(sqlite3_open(path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            try #require(sqlite3_exec(db, "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL);", nil, nil, nil) == SQLITE_OK)
+            for (id, provider) in rows {
+                try #require(sqlite3_exec(db, "INSERT INTO threads (id, model_provider) VALUES ('\(id)', '\(provider)');", nil, nil, nil) == SQLITE_OK)
+            }
+        }
+
+        func readProviders(_ path: String) throws -> [String: String] {
+            var db: OpaquePointer?
+            try #require(sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            var stmt: OpaquePointer?
+            try #require(sqlite3_prepare_v2(db, "SELECT id, model_provider FROM threads;", -1, &stmt, nil) == SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            var result: [String: String] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let id = sqlite3_column_text(stmt, 0), let provider = sqlite3_column_text(stmt, 1) {
+                    result[String(cString: id)] = String(cString: provider)
+                }
+            }
+            return result
+        }
+
+        try createDB(stateDB, rows: [("t1", "openai"), ("t2", "openrouter"), ("t3", "runout_teamclaude")])
+        try createDB(logsDB, rows: [("log1", "openai")])
+        try createDB(externalDB, rows: [("ext1", "openai")])
+        try FileManager.default.createSymbolicLink(atPath: symlinkDB, withDestinationPath: externalDB)
+
+        // Enabling pooling migrates only openai -> runout_teamclaude in regular state_*.sqlite files.
+        let enabled = CodexThreadProviderSync.migrate(
+            codexConfigFile: configPath, from: "openai", to: CodexProviderSettings.providerID)
+        #expect(enabled == 1)
+        #expect(CodexThreadProviderSync.migrate(
+            codexConfigFile: configPath, from: "openai", to: CodexProviderSettings.providerID) == 0)
+        #expect(try readProviders(stateDB) == ["t1": "runout_teamclaude", "t2": "openrouter", "t3": "runout_teamclaude"])
+        #expect(try readProviders(logsDB) == ["log1": "openai"])
+        #expect(try readProviders(externalDB) == ["ext1": "openai"])
+
+        // Disabling pooling reverts all runout_teamclaude threads back to openai, leaving custom providers intact.
+        let reverted = CodexThreadProviderSync.migrate(
+            codexConfigFile: configPath, from: CodexProviderSettings.providerID, to: "openai")
+        #expect(reverted == 2)
+        #expect(try readProviders(stateDB) == ["t1": "openai", "t2": "openrouter", "t3": "openai"])
+        #expect(try readProviders(externalDB) == ["ext1": "openai"])
     }
 
     private static func protectedProxy() async throws -> TeamClaudePoolTests.StubServer {

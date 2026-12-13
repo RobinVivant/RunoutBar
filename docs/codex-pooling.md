@@ -10,10 +10,8 @@ and rotates as limits approach. Claude and Codex have separate quotas and routes
    TeamClaude on first launch. A proxy that requires a key needs version 1.1.34 or later.
 2. Choose **Sources > Codex pool > Add Codex**. Sign in to the ChatGPT account you want to add.
    Repeat for each subscription. You can also run `teamclaude login --codex` in Terminal.
-3. Leave **Automatic** on. When **active** appears, start a **new** `codex` thread/session.
-   Existing processes and previously saved threads keep the `model_provider` recorded when they
-   were created (typically `openai`), because Codex forbids overriding the built-in `openai`
-   provider ID.
+3. Leave **Automatic** on. When **active** appears, new and resumed `codex` threads route through
+   TeamClaude. Already-running Codex processes may need to restart to pick up the updated config.
 
 The regular refresh runs every minute. Runout Bar counts enabled Codex OAuth subscriptions
 in the local proxy config and requests a reload if the live count differs and either count
@@ -40,6 +38,13 @@ Runout Bar uses the Codex app server's `config/read` and `config/batchWrite` met
 edit can cancel the write. Runout Bar leaves a custom provider, endpoint or conflicting entry
 alone. It also skips symlinked settings to keep keys out of shared dotfiles.
 Profiles and clients that explicitly choose another provider keep that choice.
+
+When pooling activates, Runout Bar also updates `threads.model_provider` from `openai` to
+`runout_teamclaude` in Codex's local `state_*.sqlite` index so previously created OpenAI threads
+(including resumed T3 Code or Codex CLI threads) use the pool instead of staying pinned to direct
+`openai`. Rollout JSONL files and custom-provider threads (such as `openrouter`) are never touched.
+When pooling turns off, `runout_teamclaude` rows in `state_*.sqlite` are restored to `openai` so
+threads created while pooled stay resumable.
 
 If local requests require authentication, Runout Bar creates the `runout-bar-codex` client in
 TeamClaude's `proxy.clientKeys` with `scope` set to `inference`. It reloads the proxy and checks

@@ -61,12 +61,14 @@ Install the Codex CLI and use a local proxy. TeamClaude describes
    You can also run `teamclaude login --codex` in Terminal. The separate `codex login` doesn't count.
 2. Leave **Automatic** on. With two or more enabled subscriptions, the pool becomes **active**
    on refresh. If both are already configured, skip straight to this step.
-3. Start a **new** `codex` thread or session. TeamClaude rotates requests as limits approach.
-   **Usage** shows each account, the next route and one combined Codex runway on your Mac and paired
-   iPhone. Previously created threads keep the `openai` provider saved when they started. If a local
-   Codex subscription shares an email with a Claude subscription, Runout Bar automatically gives the
-   Codex entry a unique TeamClaude name (`<name> (Codex)`) so manual routing and banked resets work
-   for both providers.
+3. Start or resume a `codex` thread. TeamClaude rotates requests as limits approach. **Usage** shows
+   each account, the next route and one combined Codex runway on your Mac and paired iPhone.
+   Runout Bar switches saved `openai` threads in Codex's local `state_*.sqlite` index to its
+   managed provider (and restores them to `openai` if you turn pooling off) while leaving custom
+   providers untouched; already-running Codex processes may need a restart to pick up the change.
+   If a local Codex subscription shares an email with a Claude subscription, Runout Bar
+   automatically gives the Codex entry a unique TeamClaude name (`<name> (Codex)`) so manual
+   routing and banked resets work for both providers.
 
 If the proxy requires a key, use TeamClaude 1.1.34 or later. Runout Bar creates a dedicated
 inference-only key and saves it in owner-only Codex settings. The admin key and subscription
