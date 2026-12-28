@@ -111,7 +111,9 @@ extension AppModel {
                         default: break
                         }
                     }
-                    return GlyphBar(fraction: fresh ? account.peak.map { min(1, $0 / 100) } : nil,
+                    // A stale account keeps its last level, in grey.
+                    let level = fresh ? account.peak : account.lastKnownPeak(at: now)
+                    return GlyphBar(fraction: level.map { min(1, $0 / 100) },
                                     color: fresh ? color : .tertiaryLabelColor,
                                     routed: account.routing || liveBilling)
                 }
@@ -226,7 +228,8 @@ extension AppModel {
     func runOutSentence(_ runOut: PoolRunOut, laneTitle: String = "Claude pool") -> String {
         let target = Format.dayTime(runOut.target)
         let unit = laneTitle.hasSuffix(" pool") ? "pts" : "%"
-        let pace = String(format: "%.1f %@ per work hour", runOut.ratePerWorkHour, unit)
+        var pace = String(format: "%.1f %@ per work hour", runOut.ratePerWorkHour, unit)
+        if runOut.ratePerOffHour >= 0.05 { pace += String(format: ", %.1f outside work", runOut.ratePerOffHour) }
         if runOut.state == .idle { return "\(laneTitle) is idle" }
         guard let at = runOut.at else { return "\(laneTitle) lasts past \(target) and the week after (\(pace))" }
         if at <= now { return "\(laneTitle) is out" }
@@ -293,7 +296,12 @@ extension AppModel {
                     let balance = account.credit?.compactBalance ?? "API key"
                     return "\(identity.label) \(balance)" + (account.routing ? " (routing)" : "")
                 }
-                guard !account.isStale(at: now), let peak = account.peak else { return "\(identity.label) ?" }
+                guard !account.isStale(at: now), let peak = account.peak else {
+                    guard let last = account.lastKnownPeak(at: now), let fetched = account.fetchedAt else {
+                        return "\(identity.label) ?"
+                    }
+                    return "\(identity.label) \(shown(last))% at \(Format.time(fetched))"
+                }
                 var suffix = ""
                 if isLiveBilling(account) {
                     let spend = account.extraUsageInfo?.compactSpendSummary.map { " \($0)" } ?? ""

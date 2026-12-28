@@ -29,6 +29,7 @@ public enum TeamClaudeStatus {
 
         var snapshots: [AccountSnapshot] = []
         var codexSignIns: [SignIn] = []
+        var rateLimited = Set<String>()
         for (index, account) in accounts.enumerated() {
             guard account["disabled"]?.bool != true else { continue }
             // A partial response must not be interpreted as the removal of a subscription.
@@ -61,6 +62,7 @@ public enum TeamClaudeStatus {
                                         account: account, probe: probe, threshold: threshold,
                                         fleetThresholds: fleetThresholds, config: config,
                                         codexDisplayNames: enabledCodexOAuthNames)
+            if isRateLimited(probe?["error"]?.text) { rateLimited.insert(id) }
             snapshot.ambiguousRoute = (names[normalized(name)]?.count ?? 0) > 1
             // The cursor can stay on a just-spent subscription until the next request.
             // The proxy's preview accounts for fallback and can explicitly report no target.
@@ -97,7 +99,8 @@ public enum TeamClaudeStatus {
             if snapshots[index].isApiKey {
                 snapshots[index].staleAfter = max(staleAfter, 3600)
             } else {
-                snapshots[index].staleAfter = staleAfter
+                snapshots[index].staleAfter = rateLimited.contains(snapshots[index].id)
+                    ? max(staleAfter, Levels.heldFor) : staleAfter
             }
         }
         proxy.activeSessions = status["sessions"]?["active"]?.int ?? 0
@@ -374,9 +377,12 @@ public enum TeamClaudeStatus {
         return seen.max()
     }
 
+    /// The provider refused the usage check for its rate, which says nothing about the account.
+    static func isRateLimited(_ error: String?) -> Bool { error?.contains("429") == true }
+
     static func probeWarning(_ error: String?) -> String? {
         guard let error, !error.isEmpty else { return nil }
-        if error.contains("429") { return "Usage check rate-limited; values update with traffic" }
+        if isRateLimited(error) { return "Usage check rate-limited; values update with traffic" }
         return "Usage check failed: \(error.prefix(60))"
     }
 

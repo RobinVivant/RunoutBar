@@ -14,6 +14,12 @@ public enum Levels {
     /// TeamClaude's default switch threshold: the account leaves rotation.
     public static let full: Double = 98
     public static let staleAfter: TimeInterval = 180
+    /// How long the last reading still counts while the provider rate-limits the usage checks, which can
+    /// go on for hours. An idle account's weekly figure hardly moves in that time, and traffic through
+    /// the proxy refreshes the others.
+    public static let heldFor: TimeInterval = 12 * 3600
+    /// A reading older than this is shown with its time.
+    public static let agedAfter: TimeInterval = 600
 
     /// Stale cutoff for a proxy that checks usage every `probeInterval` seconds (0 means off):
     /// one missed check is tolerated, so a 5 or 10 minute interval does not grey out idle accounts.
@@ -31,6 +37,17 @@ extension AccountSnapshot {
         if error != nil { return true }
         guard let fetchedAt else { return true }
         return now.timeIntervalSince(fetchedAt) > staleAfter
+    }
+
+    /// The reading still counts, but is old enough to say when it was taken.
+    public func isAged(at now: Date) -> Bool {
+        guard !isStale(at: now), let fetchedAt else { return false }
+        return now.timeIntervalSince(fetchedAt) > Levels.agedAfter
+    }
+
+    /// The fullest window as last read, for a stale account. A window that has reset since says nothing.
+    public func lastKnownPeak(at now: Date) -> Double? {
+        readings.filter { $0.isCurrent(at: now) }.compactMap(\.used).max()
     }
 
     var readings: [LimitWindow] { windows.filter { $0.used != nil } }
@@ -72,6 +89,9 @@ extension AccountSnapshot {
 }
 
 extension LimitWindow {
+    /// The window the reading was taken in has not reset yet.
+    public func isCurrent(at now: Date) -> Bool { resetsAt.map { $0 > now } ?? true }
+
     /// The window's own level, for a bar that draws this window alone.
     public func tier(full: Double = Levels.full) -> Tier? {
         used.map { Levels.tier($0, full: full) }

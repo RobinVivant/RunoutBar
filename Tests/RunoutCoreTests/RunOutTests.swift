@@ -93,12 +93,12 @@ private func near(_ date: Date?, _ expected: Date) -> Bool {
                         calendar: paris)
     }
 
-    /// A burns 15 points between Wednesday evening and now, B 3 points overnight: 18 points over 6 work hours.
+    /// A burns 15 points since this morning, B 3 points on Wednesday evening: 18 points over 6 work hours.
     var threePointsAnHour: History {
         History(accounts: [
             "a": [sample("2026-11-11 18:00", 65), sample("2026-11-12 09:00", 65), sample("2026-11-12 13:00", 77),
                   sample("2026-11-12 14:00", 80)],
-            "b": [sample("2026-11-11 18:00", 87), sample("2026-11-12 02:00", 90), sample("2026-11-12 14:00", 90)],
+            "b": [sample("2026-11-11 18:00", 87), sample("2026-11-11 19:00", 90), sample("2026-11-12 14:00", 90)],
         ])
     }
 
@@ -136,20 +136,55 @@ private func near(_ date: Date?, _ expected: Date) -> Bool {
         #expect(near(runOut.shownDate(now: now), at("2026-11-16 09:24")))
     }
 
-    @Test func paceCountsUsageAfterAResetAndSkipsTheWeekend() throws {
+    @Test func paceCountsUsageAfterAResetAndKeepsTheWeekendApart() throws {
         let monday = at("2026-11-16 12:00")
         let history = History(accounts: ["a": [
-            // The week resets Saturday 21:00; 4 points go on Sunday.
+            // The week resets Saturday 21:00; 4 points go by Sunday morning.
             sample("2026-11-13 09:00", 70), sample("2026-11-13 19:00", 90), sample("2026-11-15 10:00", 4),
-            sample("2026-11-16 09:00", 4), sample("2026-11-16 12:00", 6),
+            sample("2026-11-16 09:00", 4), sample("2026-11-16 12:00", 10),
         ]])
-        let runOut = try #require(make([claude("a", 6, resets: "2026-11-21 21:00", fetched: monday)], history,
+        let runOut = try #require(make([claude("a", 10, resets: "2026-11-21 21:00", fetched: monday)], history,
                                        now: monday))
-        #expect(abs(runOut.ratePerWorkHour - 2) < 1e-9)  // 20 + 4 + 2 points over 13 work hours
-        // 92 points at 2 an hour is 46 work hours: Friday 18:00, an hour before the target.
-        #expect(near(runOut.at, at("2026-11-20 18:00")))
+        #expect(abs(runOut.ratePerWorkHour - 2) < 1e-9)  // 20 points on Friday's 10 hours, 6 on Monday's 3
+        #expect(abs(runOut.ratePerOffHour - 4.0 / 62) < 1e-9)  // Friday 19:00 to Monday 09:00
+        // 88 points left. By Friday 09:00 work took 74 and four nights 3.6; the other 10.4 take 5h 12m.
+        let nights = 4 * 14 * 4.0 / 62
+        #expect(near(runOut.at, at("2026-11-20 09:00").addingTimeInterval((88 - 74 - nights) / 2 * 3600)))
         #expect(runOut.target == at("2026-11-20 19:00"))
         #expect(runOut.state == .short)
+    }
+
+    /// Half a point an hour, day and night, from Thursday noon to Monday noon.
+    var roundTheClock: History {
+        let start = at("2026-11-12 12:00")
+        return History(accounts: ["a": (0...192).map { step in
+            Sample(time: start.addingTimeInterval(Double(step) * 1800), values: ["7d": 10 + Double(step) * 0.25])
+        }])
+    }
+
+    @Test func aBusyWeekendDoesNotInflateMondaysPace() throws {
+        let monday = at("2026-11-16 12:00")
+        let runOut = try #require(make([claude("a", 58, resets: "2026-11-21 21:00", fetched: monday)], roundTheClock,
+                                       now: monday))
+        #expect(abs(runOut.ratePerWorkHour - 0.5) < 1e-9)
+        #expect(abs(runOut.ratePerOffHour - 0.5) < 1e-9)
+        // 40 points at half a point an hour is 80 hours on the clock.
+        #expect(near(runOut.at, at("2026-11-19 20:00")))
+        #expect(runOut.state == .short)
+        // The same burn day and night lasts the 103 hours to Friday 19:00 at 40/103 of a point an hour.
+        #expect(abs((runOut.budgetPerWorkHour ?? 0) - 40.0 / 103) < 1e-3)
+        #expect(abs((runOut.paceRatio ?? 0) - 103.0 / 80) < 1e-2)
+    }
+
+    @Test func aRiseAcrossAGapIsSpreadOverIt() throws {
+        // No reading between Wednesday 17:00 and Thursday 11:00: 2 work hours, 14 at night, 2 this morning.
+        let history = History(accounts: ["a": [
+            sample("2026-11-11 09:00", 10), sample("2026-11-11 17:00", 10), sample("2026-11-12 11:00", 28),
+            sample("2026-11-12 14:00", 28),
+        ]])
+        let runOut = try #require(make([claude("a", 28, resets: "2026-11-14 21:00", fetched: now)], history))
+        #expect(abs(runOut.ratePerOffHour - 1) < 1e-9)
+        #expect(abs(runOut.ratePerWorkHour - (0.65 * 2 / 5 + 0.35 * 2 / 10)) < 1e-9)
     }
 
     @Test func onePointFlickerIsNotUsage() throws {
@@ -318,6 +353,7 @@ private func near(_ date: Date?, _ expected: Date) -> Bool {
         let global = GlobalRunOut.make(lanes: lanes, history: history, now: now, week: WorkWeek(), calendar: paris)
         #expect(global.state == .short)
         #expect(global.shortCount == 1)
+        #expect(global.criticalCount == 0)
         #expect(global.bottleneck?.id == "google.gemini")
         #expect(global.lanes.last?.runOut?.state == .idle)
     }

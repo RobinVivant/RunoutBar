@@ -787,6 +787,8 @@ final class AppModel {
         }
         if account.isStale(at: now), !account.isApiKey {
             lines.append(account.fetchedAt.map { "No fresh reading since \(Format.time($0))" } ?? "No reading")
+        } else if account.isAged(at: now), !account.isApiKey, let fetched = account.fetchedAt {
+            lines.append("Last reading \(Format.time(fetched))" + (account.warning.map { ". \($0)" } ?? ""))
         }
         if let credit = account.credit {
             var line = "Prepaid credit: \(credit.compactBalance) (\(credit.sourceLabel))"
