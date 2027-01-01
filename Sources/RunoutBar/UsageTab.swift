@@ -68,9 +68,9 @@ struct UsageTab: View {
         if section.pooled {
             if !model.proxy.up { return "Proxy down" }
             if section.provider == .codex && model.codexRoutingError != nil { return "Check Sources" }
-            if let billing = section.accounts.first(where: { !$0.isStale(at: model.now) && $0.isBillingExtraUsage }) {
-                let spend = billing.extraUsageInfo?.compactSpendSummary
-                return ["Billing → \(model.identity(billing.id).label)", spend].compactMap { $0 }
+            if section.provider == .claude, let credits = model.creditsAccount, let xu = credits.extraUsageInfo {
+                let lead = xu.state == .billing ? "On credits" : "Credits"
+                return ["\(lead) → \(model.identity(credits.id).label)", xu.compactSpendSummary].compactMap { $0 }
                     .joined(separator: " · ")
             }
             let routed = section.accounts.first(where: \.routing).map { "Routing → \(model.identity($0.id).label)" }
@@ -89,9 +89,7 @@ struct UsageTab: View {
         if section.pooled {
             if !model.proxy.up { return Palette.red }
             if section.provider == .codex && model.codexRoutingError != nil { return Palette.amber }
-            if section.accounts.contains(where: { !$0.isStale(at: model.now) && $0.isBillingExtraUsage }) {
-                return Palette.amber
-            }
+            if section.provider == .claude, model.creditsAccount != nil { return Palette.amber }
         }
         return .secondary
     }
@@ -232,7 +230,7 @@ struct RunwayCard: View {
         if hardOutNow {
             Pill(text: "out", color: Palette.red)
         } else if anyFreshBilling {
-            Pill(text: "billing", color: Palette.amber)
+            Pill(text: "on credits", color: Palette.amber)
         } else {
             switch global.state {
             case .critical:
@@ -325,10 +323,8 @@ struct RunwayCard: View {
 
     @ViewBuilder
     private func statusView(_ entry: LaneRunOut) -> some View {
-        if model.proxy.up, let billing = entry.lane.billingAccounts.first(where: { !$0.isStale(at: model.now) }) {
-            let label = (billing.extraUsageInfo?.hasSpend == true ? billing.extraUsageInfo?.formattedCompactUsed : nil)
-                ?? "billing"
-            Text(label)
+        if model.proxy.up, let credits = entry.lane.creditsAccount(at: model.now) {
+            Text(credits.extraUsageInfo?.formattedCompactUsed ?? "credits")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Palette.amber)
@@ -345,15 +341,11 @@ struct RunwayCard: View {
                     .foregroundStyle(Palette.ok)
                     .lineLimit(1)
             case .short, .critical:
-                let hasPaidFallback = model.proxy.up
-                    && entry.lane.paidFallbackAccounts.contains { !$0.isStale(at: model.now) }
                 let isOutNow = runOut.at.map { $0 <= model.now } ?? false
-                let label = isOutNow ? (hasPaidFallback ? "paid" : "out") : (runOut.at.map(Format.dayTime) ?? "short")
-                let color: Color = isOutNow && hasPaidFallback ? Palette.amber : runOut.state.color
-                Text(label)
+                Text(isOutNow ? "out" : (runOut.at.map(Format.dayTime) ?? "short"))
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(color)
+                    .foregroundStyle(runOut.state.color)
                     .lineLimit(1)
             }
         } else if entry.lane.accounts.contains(where: { $0.isStale(at: model.now) || $0.error != nil }) {
@@ -418,8 +410,8 @@ struct RunwayCard: View {
         let liveBilling = lane.billingAccounts.filter { model.isLiveBilling($0) }
         if !liveBilling.isEmpty {
             let names = liveBilling.map { model.identity($0.id).label }.joined(separator: ", ")
-            let spend = liveBilling.first?.extraUsageInfo?.compactSpendSummary.map { " · \($0)" } ?? ""
-            return ("Extra usage", "billing on \(names)\(spend)")
+            let spend = liveBilling.first?.extraUsageInfo.map { " · \($0.spendText(at: model.now))" } ?? ""
+            return ("Credits", "in use on \(names)\(spend)")
         }
         let liveFallback = lane.paidFallbackAccounts.filter { model.isLivePaidFallback($0) }
         if !liveFallback.isEmpty {
@@ -488,7 +480,7 @@ struct RunwayCard: View {
         let name = entry.lane.kind.isPooled ? "\(entry.lane.title) pool" : entry.lane.title
         var parts: [String] = []
         if let r = entry.runOut {
-            parts.append(model.runOutSentence(r, laneTitle: name))
+            parts.append(model.laneSentence(entry.lane, r))
         } else {
             parts.append("\(name): needs fresh weekly readings and 2 work hours of history.")
         }
@@ -559,6 +551,7 @@ struct AccountRow: View {
                                        .map { min(100, $0) },
                                    even: weekly.flatMap { $0.elapsed(at: model.now) }.map { $0 * 100 },
                                    color: stale ? Color.secondary : barColor(weekly, identity, threshold: weeklyThreshold))
+                        if let xu = account.extraUsageInfo, showsCredits(xu) { creditsLine(xu) }
                         if let fiveHour, !stale {
                             HStack(spacing: 6) {
                                 Text("5h").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
@@ -606,13 +599,15 @@ struct AccountRow: View {
         if account.provider == .claude, !account.isApiKey, let xu = account.extraUsageInfo {
             switch xu.state {
             case .billing:
-                let text = xu.hasSpend ? "billing \(xu.formattedCompactUsed ?? "")" : "billing"
-                Pill(text: text.trimmingCharacters(in: .whitespaces), color: Palette.red,
-                     symbol: "dollarsign.circle.fill")
+                Pill(text: "on credits", color: Palette.amber, symbol: "dollarsign.circle.fill")
                     .help("Serving on paid extra usage right now. Click to inspect or adjust cap.")
             case .spendCapped:
                 Pill(text: "cap hit", color: Palette.amber, symbol: "creditcard.fill")
                     .help("Extra-usage monthly spend cap reached.")
+            case .outOfCredits where xu.creditsUnconfirmed(at: model.now):
+                Pill(text: "credits unknown", color: Palette.amber, symbol: "questionmark.circle")
+                    .help("TeamClaude read no credits \(xu.agedNote(at: model.now) ?? "earlier") and has not been able to "
+                          + "read them again. It does not use credits added since until a usage check succeeds.")
             case .outOfCredits:
                 let isBillingErr = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
                 Pill(text: isBillingErr ? "billing error" : "out of credits",
@@ -623,6 +618,9 @@ struct AccountRow: View {
             case .armed:
                 Pill(text: "credits", color: Palette.amber, symbol: "creditcard")
                     .help("Paid extra-usage fallback enabled in TeamClaude. Click to adjust cap.")
+            case .unread:
+                Pill(text: "credits", color: Palette.amber, symbol: "creditcard")
+                    .help("TeamClaude may use this account's credits. It has not read what was spent yet.")
             case .availableNotArmed:
                 Pill(text: "credits off", color: .secondary, symbol: "creditcard")
                     .help("Extra usage is enabled on this Claude account, but off in TeamClaude. Click to enable.")
@@ -632,8 +630,28 @@ struct AccountRow: View {
         }
     }
 
+    /// Money has its own line once the included quota is spent, apart from the percentages of the limits.
+    private func showsCredits(_ xu: ExtraUsage) -> Bool {
+        guard model.isLive(account) else { return false }
+        switch xu.state {
+        case .billing, .spendCapped: return true
+        case .armed, .unread: return account.unavailable == "quota"
+        case .outOfCredits, .availableNotArmed, .off: return false
+        }
+    }
+
+    private func creditsLine(_ xu: ExtraUsage) -> some View {
+        HStack(spacing: 6) {
+            Text("Credits").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
+            CapsuleBar(used: xu.capFraction.map { $0 * 100 }, color: xu.state == .spendCapped ? Palette.red : Palette.amber)
+            Text(xu.spendText(at: model.now)).font(.system(size: 9.5, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(xu.state == .spendCapped ? Palette.red : Palette.amber)
+                .lineLimit(1).fixedSize()
+        }
+    }
+
     private func peakColor(threshold: Double) -> Color {
-        if model.isLiveBilling(account) { return Palette.amber }
+        if model.isOnCredits(account) { return Palette.amber }
         switch account.tier(at: model.now, full: threshold) {
         case .full: return Palette.red
         case .high: return Palette.amber
@@ -651,7 +669,7 @@ struct AccountRow: View {
     /// A bar takes the level of the window it draws, not of the account: after a banked reset the weekly
     /// bar is low again and must not stay red because the session window filled.
     private func barColor(_ window: LimitWindow?, _ identity: AccountIdentity, threshold: Double) -> Color {
-        if model.isLiveBilling(account) { return Palette.amber }
+        if model.isOnCredits(account) { return Palette.amber }
         switch window?.tier(full: threshold) {
         case .full: return Palette.red
         case .high: return Palette.amber
@@ -662,7 +680,8 @@ struct AccountRow: View {
     /// The subtitle, led by the time of a reading that is still used but no longer recent.
     private func datedSubtitle(stale: Bool) -> String {
         let text = subtitle(stale: stale)
-        guard !account.isApiKey, account.isAged(at: model.now), let fetched = account.fetchedAt else { return text }
+        guard !account.isApiKey, account.isAged(at: model.now), let fetched = account.fetchedAt,
+              account.extraUsageInfo?.creditsUnconfirmed(at: model.now) != true else { return text }
         return "as of \(Format.time(fetched)) · \(text)"
     }
 
@@ -683,35 +702,20 @@ struct AccountRow: View {
             return "proxy offline"
         }
         if account.blocked { return "usage blocked" }
-        if model.isLiveBilling(account) {
-            let spend = account.extraUsageInfo?.compactSpendSummary
-            if account.sessions > 0 {
-                return ["\(account.sessions) active", spend].compactMap { $0 }.joined(separator: " · ")
-            }
-            return spend.map { "extra usage · \($0)" } ?? "extra usage"
-        }
-        if model.isLiveOutOfCredits(account) {
-            let spend = account.extraUsageInfo?.compactSpendSummary
-            let prefix = account.extraUsageInfo?.billingUnavailable == true
-                && account.extraUsageInfo?.disabledReason != "out_of_credits"
-                ? "billing error" : "out of credits"
-            return spend.map { "\(prefix) · \($0)" } ?? prefix
-        }
-        if model.isLiveSpendCapped(account) {
-            let spend = account.extraUsageInfo?.compactSpendSummary
-            return spend.map { "cap hit · \($0)" } ?? "spend cap reached"
-        }
-        if account.unavailable == "quota", model.isLivePaidFallback(account) {
-            if let xu = account.extraUsageInfo, xu.hasSpend, let spend = xu.compactSpendSummary {
-                return "fallback · \(spend)"
-            }
-            if let cap = account.extraUsageInfo?.formattedCompactCap {
-                return "fallback · cap \(cap)"
-            }
-            return "fallback ready"
-        }
-        if account.unavailable == "quota", account.extraUsageInfo?.fallbackTier == "free" {
+        if account.unavailable == "quota", account.extraUsageInfo?.fallbackTier == "free", !model.isLiveBilling(account) {
             return "free fallback"
+        }
+        if let xu = account.extraUsageInfo, let status = xu.creditsStatus(at: model.now),
+           account.unavailable != nil || xu.state == .billing || xu.state == .outOfCredits {
+            switch xu.state {
+            case .billing where account.sessions > 0: return "\(account.sessions) active"
+            case .billing: return "week used up"
+            // The pill beside it says "credits unknown" or "credits off".
+            case .outOfCredits where xu.creditsUnconfirmed(at: model.now):
+                return "none \(xu.agedNote(at: model.now) ?? "earlier")"
+            case .availableNotArmed: return "not allowed here"
+            default: return status
+            }
         }
         if let unavailable = account.unavailable { return "out of rotation: \(unavailable)" }
         if account.usesTeamClaude, account.sessions > 0 {

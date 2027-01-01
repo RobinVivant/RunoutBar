@@ -244,11 +244,11 @@ struct Banners: View {
                let billing = model.accounts.first(where: {
                    $0.provider == .claude && !$0.isStale(at: model.now) && $0.isBillingExtraUsage
                }) {
-                let spend = billing.extraUsageInfo?.compactSpendSummary
+                let spend = billing.extraUsageInfo?.spendText(at: model.now)
                 let reset = summary.freeAgainAt.map { "included resets \(Format.dayTime($0))" }
                 let detail = [spend, reset].compactMap { $0 }.joined(separator: " · ")
                 banner(symbol: "dollarsign.circle.fill", color: Palette.amber,
-                       title: "Billing extra usage on \(model.identity(billing.id).label)",
+                       title: "Running on the credits of \(model.identity(billing.id).label)",
                        detail: detail.isEmpty ? nil : detail,
                        action: "Manage") {
                     model.tab = .usage
@@ -269,6 +269,12 @@ struct Banners: View {
                            action: "Manage") {
                         model.tab = .usage
                         model.selectedAccount = primary.id
+                    }
+                } else if let obstacle = model.creditsObstacle {
+                    banner(symbol: "hourglass", color: Palette.red, title: "No Claude capacity left\(when)",
+                           detail: obstacle.text, action: "Manage") {
+                        model.tab = .usage
+                        model.selectedAccount = obstacle.account.id
                     }
                 } else {
                     banner(symbol: "hourglass", color: Palette.red, title: "No Claude capacity left\(when)", detail: nil,

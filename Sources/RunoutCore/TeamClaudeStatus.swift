@@ -205,7 +205,8 @@ public enum TeamClaudeStatus {
         }
 
         snapshot.warning = probeWarning(probe?["error"]?.text)
-        let extraInfo = isApiKey || provider != .claude ? nil : extraUsage(account: account, spend: quota["spend"])
+        var extraInfo = isApiKey || provider != .claude ? nil : extraUsage(account: account, spend: quota["spend"])
+        if extraInfo?.isRead == true { extraInfo?.readAt = spendReadAt(quota: quota, probe: probe) }
         snapshot.extraUsageInfo = extraInfo
         if provider == .claude, !isApiKey, let spend = quota["spend"], spend.object != nil {
             snapshot.extraUsage = spend["enabled"]?.bool
@@ -280,7 +281,8 @@ public enum TeamClaudeStatus {
             maxSpend: maxSpend,
             fallbackTier: fallbackTier,
             spendCappedByProxy: spendCappedByProxy,
-            billingUnavailable: billingUnavailable
+            billingUnavailable: billingUnavailable,
+            isRead: hasSpendObject
         )
     }
 
@@ -375,6 +377,16 @@ public enum TeamClaudeStatus {
             seen.append(probed)
         }
         return seen.max()
+    }
+
+    /// When the spending was read. Only a usage check reads it, while the limits also follow traffic, so
+    /// their times do not count. The proxy does not date the spending itself; the banked resets come from
+    /// the same check and are dated.
+    static func spendReadAt(quota: JSONValue, probe: JSONValue?) -> Date? {
+        if probe?["status"]?.string == "ok", let probed = probe?["lastProbedAt"]?.string.flatMap(isoDate) {
+            return probed
+        }
+        return date(fromMillis: quota["resetCredits"]?["seenAt"])
     }
 
     /// The provider refused the usage check for its rate, which says nothing about the account.

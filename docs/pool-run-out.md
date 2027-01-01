@@ -13,6 +13,7 @@ Each fungible quota tank is projected as its own lane:
   per-account and per-window overrides). A single account reaching its threshold while another
   Claude account has headroom is a routine rotation, not a hard stop; if an account has paid extra
   usage armed, Runout Bar distinguishes paid fallback and live billing from a hard stop.
+  A spent pool does not read as out while an account's credits carry it.
 - **[Codex pool](codex-pooling.md)** combines the weekly windows of two or more enabled Codex
   subscriptions when automatic pooling is on. The proxy's switch thresholds apply here too.
   Only another Codex subscription can take over when one reaches its limit.

@@ -117,6 +117,30 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
         accounts.filter(\.hasPaidFallback)
     }
 
+    /// The account whose paid credits carry this lane: the one billing now, or once every account is at its
+    /// limit, the one that serves the next request on credits. Nil while included quota is left or none can.
+    public func creditsAccount(at now: Date) -> AccountSnapshot? {
+        billingAccounts.first { !$0.isStale(at: now) }
+            ?? (isExhausted(at: now) ? paidFallbackAccounts.first { !$0.isStale(at: now) } : nil)
+    }
+
+    /// Why no credits carry an exhausted lane although an account may have some; nil when that is not so.
+    public func creditsObstacle(at now: Date, label: (AccountSnapshot) -> String) -> (account: AccountSnapshot, text: String)? {
+        guard isExhausted(at: now), creditsAccount(at: now) == nil else { return nil }
+        if let account = unconfiguredCreditAccounts.first(where: { !$0.isStale(at: now) }) {
+            return (account, "\(label(account)) has credits, but TeamClaude is not allowed to use them.")
+        }
+        if let account = accounts.first(where: { !$0.isStale(at: now) && $0.isSpendCapped }),
+           let credits = account.extraUsageInfo {
+            return (account, "\(label(account)) reached its credits cap (\(credits.spendText(at: now))).")
+        }
+        if let account = accounts.first(where: { $0.extraUsageInfo?.creditsUnconfirmed(at: now) == true }),
+           let note = account.extraUsageInfo?.agedNote(at: now) {
+            return (account, "\(label(account)) had no credits \(note). TeamClaude has not read them again since.")
+        }
+        return nil
+    }
+
     /// Accounts in this lane with extra usage enabled upstream, but not opted in on TeamClaude.
     public var unconfiguredCreditAccounts: [AccountSnapshot] {
         accounts.filter { $0.extraUsageInfo?.state == .availableNotArmed }

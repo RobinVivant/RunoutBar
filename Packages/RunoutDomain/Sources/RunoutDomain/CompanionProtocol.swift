@@ -285,7 +285,8 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
             let label = Alerts.signInTitle(urgentSignIn, accounts: snapshot.accounts) { snapshot.identity(for: $0).label }
             warningText = "\(label): \(urgentSignIn.headline(now: now))"
         } else if summary.exhausted {
-            warningText = "Claude pool spent"
+            let credits = lanes.first { $0.provider == .claude }?.creditsAccount(at: now)
+            warningText = credits != nil && snapshot.proxy.up ? "Claude on credits" : "Claude pool spent"
         } else if lanes.contains(where: { $0.provider == .codex && $0.kind.isPooled && $0.isExhausted(at: now) }) {
             warningText = "Codex pool spent"
         }
@@ -360,12 +361,12 @@ public struct LiveActivityContent: Codable, Sendable, Hashable {
            }) {
             let id = snapshot.identity(for: billing.id)
             let xu = billing.extraUsageInfo
-            let spend = xu?.formattedCompactUsed ?? "$0"
+            let spend = xu?.formattedCompactUsed
             let cap = xu?.formattedCompactCap
             let detail = cap.map { "Monthly cap \($0)" } ?? "Serving on paid extra usage"
             return LiveActivityContent(
                 mode: .billing,
-                headline: "\(id.label) billing \(spend)",
+                headline: spend.map { "\(id.label) billing \($0)" } ?? "\(id.label) on credits",
                 detail: detail,
                 accountLabel: id.label,
                 colorHex: id.color,

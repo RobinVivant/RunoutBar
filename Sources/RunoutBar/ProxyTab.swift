@@ -443,8 +443,10 @@ struct SourcesTab: View {
             let cap = xu.formattedCompactCap.map { " · cap \($0)" } ?? ""
             return xu.allowed ? "Stale reading · fallback enabled\(cap)" : "Stale reading"
         }
-        if xu.state == .billing {
-            return xu.compactSpendSummary.map { "Billing now · \($0)" } ?? "Billing now"
+        if xu.state == .billing { return "On credits · \(xu.spendText(at: model.now))" }
+        if xu.state == .unread { return "Credits ready · \(xu.spendText(at: model.now))" }
+        if xu.creditsUnconfirmed(at: model.now), let note = xu.agedNote(at: model.now) {
+            return "No credits \(note) · not rechecked"
         }
         if xu.state == .outOfCredits {
             let label = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
@@ -473,9 +475,13 @@ struct SourcesTab: View {
         }
         switch xu.state {
         case .billing:
-            return Pill(text: "Billing", color: Palette.red, symbol: "dollarsign.circle.fill")
+            return Pill(text: "On credits", color: Palette.amber, symbol: "dollarsign.circle.fill")
+        case .unread:
+            return Pill(text: "Not read", color: Palette.amber, symbol: "creditcard")
         case .spendCapped:
             return Pill(text: "Cap hit", color: Palette.amber, symbol: "creditcard.fill")
+        case .outOfCredits where xu.creditsUnconfirmed(at: model.now):
+            return Pill(text: "Unknown", color: Palette.amber, symbol: "questionmark.circle")
         case .outOfCredits:
             let label = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
                 ? "Billing error" : "Out of credits"

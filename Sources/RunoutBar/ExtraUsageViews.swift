@@ -110,7 +110,7 @@ struct ExtraUsageCard: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("Extra usage").font(.system(size: 12, weight: .semibold))
-            Text(info.formattedUsed ?? zeroMoney)
+            Text(info.formattedUsed ?? (info.isRead ? zeroMoney : "—"))
                 .font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(headlineColor)
             Spacer(minLength: 4)
@@ -130,9 +130,13 @@ struct ExtraUsageCard: View {
         }
         switch info.state {
         case .billing:
-            return Pill(text: "Billing", color: Palette.red, symbol: "dollarsign.circle.fill")
+            return Pill(text: "On credits", color: Palette.amber, symbol: "dollarsign.circle.fill")
         case .spendCapped:
             return Pill(text: "Cap reached", color: Palette.amber, symbol: "creditcard.fill")
+        case .unread:
+            return Pill(text: "Not read yet", color: Palette.amber, symbol: "creditcard")
+        case .outOfCredits where info.creditsUnconfirmed(at: model.now):
+            return Pill(text: "Unknown", color: Palette.amber, symbol: "questionmark.circle")
         case .outOfCredits:
             let label = info.billingUnavailable && info.disabledReason != "out_of_credits"
                 ? "Billing error" : "Out of credits"
@@ -149,6 +153,10 @@ struct ExtraUsageCard: View {
     }
 
     private var capSubtitle: String {
+        if let note = info.agedNote(at: model.now) {
+            return ["as read \(note)", info.formattedCompactCap.map { "cap \($0)" }].compactMap { $0 }
+                .joined(separator: " · ")
+        }
         if let cap = info.formattedCap {
             return "cap \(cap)"
         }
@@ -159,7 +167,7 @@ struct ExtraUsageCard: View {
     }
 
     private var headlineColor: Color {
-        guard isLive else { return .secondary }
+        guard isLive, !info.creditsUnconfirmed(at: model.now) else { return .secondary }
         if info.state == .billing || info.state == .outOfCredits { return Palette.red }
         if info.state == .spendCapped { return Palette.amber }
         if info.hasSpend { return Palette.amber }
@@ -183,6 +191,13 @@ struct ExtraUsageCard: View {
             } else if info.state == .billing {
                 Callout(symbol: "dollarsign.circle.fill", color: Palette.red,
                         text: "Serving on paid extra usage now. TeamClaude switches back once any Claude account resets.")
+            } else if info.creditsUnconfirmed(at: model.now) {
+                Callout(symbol: "questionmark.circle.fill", color: Palette.amber,
+                        text: "No credits \(info.agedNote(at: model.now) ?? "earlier"), and no usage check has succeeded "
+                            + "since. TeamClaude does not use credits added later until one does.")
+            } else if info.state == .unread {
+                Callout(symbol: "creditcard", color: .secondary,
+                        text: "TeamClaude has not read this account's spending yet. It may use the credits.")
             } else if info.state == .outOfCredits {
                 let text = info.billingUnavailable && info.disabledReason != "out_of_credits"
                     ? "Anthropic returned a billing error; paid fallback is paused until credits are restored."
