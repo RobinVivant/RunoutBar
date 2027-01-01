@@ -76,8 +76,7 @@ struct UsageTab: View {
             }
             if section.provider == .claude, let reserve = model.reserve, reserve.accounts.count > 1,
                reserve.kind == .billing || reserve.kind == .credits {
-                let count = "\(reserve.accounts.count) accounts"
-                return reserve.kind == .billing ? "On the credits of \(count)" : "Credits on \(count)"
+                return reserve.kind == .billing ? "On the credits of \(reserve.accounts.count) accounts" : "Credits next"
             }
             let routed = section.accounts.first(where: \.routing).map { "Routing → \(model.identity($0.id).label)" }
             let left = model.lanes.first { $0.provider == section.provider }?.weeklyLeft(at: model.now)
@@ -412,9 +411,11 @@ struct RunwayCard: View {
     private func extraUsageBreakdownRow(_ lane: CapacityLane) -> (title: String, value: String)? {
         let liveBilling = lane.billingAccounts.filter { model.isLiveBilling($0) }
         if !liveBilling.isEmpty {
-            let names = liveBilling.map { model.identity($0.id).label }.joined(separator: ", ")
-            let spend = liveBilling.first?.extraUsageInfo.map { " · \($0.spendText(at: model.now))" } ?? ""
-            return ("Credits", "in use on \(names)\(spend)")
+            let parts = liveBilling.map { account in
+                [model.identity(account.id).label, account.extraUsageInfo?.spendText(at: model.now)]
+                    .compactMap { $0 }.joined(separator: " ")
+            }
+            return ("Credits", "in use on \(parts.joined(separator: ", "))")
         }
         let liveFallback = lane.paidFallbackAccounts.filter { model.isLivePaidFallback($0) }
         if !liveFallback.isEmpty {

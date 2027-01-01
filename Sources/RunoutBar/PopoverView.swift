@@ -242,7 +242,7 @@ struct Banners: View {
             }
             if let reserve = model.reserve, reserve.kind == .billing {
                 let spend = model.creditsAccount?.extraUsageInfo?.spendText(at: model.now)
-                let names = reserve.accounts.map { model.identity($0.id).label }.joined(separator: " and ")
+                let names = CapacityLane.names(of: reserve) { model.identity($0.id).label }
                 let reset = summary.freeAgainAt.map { "included resets \(Format.dayTime($0))" }
                 let detail = [spend, reset].compactMap { $0 }.joined(separator: " · ")
                 banner(symbol: "dollarsign.circle.fill", color: Palette.amber,
@@ -255,7 +255,7 @@ struct Banners: View {
             } else if summary.exhausted {
                 let when = summary.freeAgainAt.map { " until \(Format.dayTime($0))" } ?? ""
                 if let reserve = model.reserve {
-                    let name = reserve.accounts.map { model.identity($0.id).label }.joined(separator: " or ")
+                    let name = CapacityLane.names(of: reserve) { model.identity($0.id).label }
                     let low = reserve.kind == .includedQuota
                     banner(symbol: low ? "hourglass" : "creditcard.fill", color: Palette.amber,
                            title: low ? "Claude past its switch thresholds" : "Included Claude quota spent",

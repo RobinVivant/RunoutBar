@@ -224,8 +224,7 @@ extension AppModel {
         let title = lane.kind.isPooled ? "\(lane.title) pool" : lane.title
         let sentence = runOutSentence(runOut, laneTitle: title)
         guard proxy.up, let reserve = lane.reserve(at: now) else { return sentence }
-        let name = reserve.accounts.map { identity($0.id).label }
-            .joined(separator: reserve.kind == .billing ? " and " : " or ")
+        let name = CapacityLane.names(of: reserve) { identity($0.id).label }
         let figures = lane.creditsAccount(at: now)?.extraUsageInfo.map { " (\($0.spendText(at: now)))" } ?? ""
         switch reserve.kind {
         case .billing:

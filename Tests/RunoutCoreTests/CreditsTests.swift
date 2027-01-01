@@ -212,6 +212,8 @@ import Testing
         #expect(!ada.hasPaidFallback)
         #expect(lane.paidFallbackAccounts.isEmpty)
         #expect(lane.reserve(at: now) == nil)
+        let (rejected, _, _) = try self.lane(Reading(unavailable: "upstream-rejected"))
+        #expect(!rejected.hasPaidFallback)
     }
 
     @Test func severalAccountsThatCouldPayNextAreAllNamed() throws {
@@ -229,7 +231,18 @@ import Testing
                                      label: { String($0.prefix(3)) })
         #expect(result.notices.contains { $0.body == "The next requests go on the paid extra usage of ada or bob." })
 
+        // Known credits of one account do not vouch for those of the other.
+        lane.accounts[1].extraUsageInfo?.isRead = false
+        lane.accounts[1].extraUsageInfo?.enabled = false
+        let mixed = try #require(lane.reserve(at: now))
+        #expect(CapacityLane.names(of: mixed) { String($0.id.prefix(3)) } == "ada or bob (not read yet)")
+
+        lane.accounts[0].extraUsageInfo?.active = true
         lane.accounts[1].extraUsageInfo?.active = true
+        let both = try #require(lane.reserve(at: now))
+        #expect(CapacityLane.names(of: both) { String($0.id.prefix(3)) } == "ada and bob")
+        #expect(lane.creditsAccount(at: now) == nil)
+        lane.accounts[0].extraUsageInfo?.active = false
         #expect(lane.creditsAccount(at: now)?.id == "bob@example.com")
     }
 

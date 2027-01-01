@@ -145,6 +145,16 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
         return (paid.contains(where: \.hasPaidFallback) ? .credits : .unreadCredits, paid)
     }
 
+    /// The accounts of a reserve for a sentence: "A and B" while they bill, "A or B" for what comes next. An
+    /// account whose credits nobody has read is marked beside one whose credits are known.
+    public static func names(of reserve: (kind: Reserve, accounts: [AccountSnapshot]),
+                             label: (AccountSnapshot) -> String) -> String {
+        reserve.accounts.map {
+            let unread = reserve.kind == .credits && $0.extraUsageInfo?.state == .unread
+            return label($0) + (unread ? " (not read yet)" : "")
+        }.joined(separator: reserve.kind == .billing ? " and " : " or ")
+    }
+
     /// The one account whose paid credits carry this lane, now or from the next request on; nil when it
     /// could be one of several, whose amounts would mislead.
     public func creditsAccount(at now: Date) -> AccountSnapshot? {

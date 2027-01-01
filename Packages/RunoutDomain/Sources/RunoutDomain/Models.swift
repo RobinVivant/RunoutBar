@@ -673,7 +673,7 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
             return false
         }
         // An account past its limits serves on credits only where TeamClaude names that as its fallback.
-        return unavailable != "quota" || info.active || info.fallbackTier == "paid"
+        return unavailable == nil || info.active || info.fallbackTier == "paid"
     }
 }
 
