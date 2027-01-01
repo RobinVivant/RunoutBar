@@ -316,7 +316,9 @@ public actor CompanionAPIClient {
                     var lastError: Error = CompanionAPIError.unreachable([])
                     for target in targets {
                         if Task.isCancelled { break }
-                        let sseURL = target.url.appendingPathComponent("v1/events")
+                        guard let sseURL = Self.buildURL(base: target.url, percentEncodedRelativePath: "v1/events") else {
+                            continue
+                        }
                         var request = URLRequest(url: sseURL)
                         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
                         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -383,7 +385,10 @@ public actor CompanionAPIClient {
     // MARK: - Static Helpers
 
     public static func probeHealth(baseURL: URL, timeout: TimeInterval = 4) async throws -> HealthResponse {
-        var req = URLRequest(url: baseURL.appendingPathComponent("v1/health"))
+        guard let url = buildURL(base: baseURL, percentEncodedRelativePath: "v1/health") else {
+            throw CompanionAPIError.notConfigured
+        }
+        var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -483,9 +488,11 @@ public actor CompanionAPIClient {
 
         var failureDescriptions: [String] = []
         for (index, target) in targets.enumerated() {
-            var comps = URLComponents(url: target.url.appendingPathComponent(path), resolvingAgainstBaseURL: false)
-            if !queryItems.isEmpty { comps?.queryItems = queryItems }
-            guard let finalURL = comps?.url else { continue }
+            guard let finalURL = Self.buildURL(
+                base: target.url,
+                percentEncodedRelativePath: path,
+                queryItems: queryItems
+            ) else { continue }
 
             var request = URLRequest(url: finalURL)
             request.httpMethod = method
@@ -526,9 +533,21 @@ public actor CompanionAPIClient {
         return .httpError(status, "HTTP \(status)")
     }
 
+    static func buildURL(base: URL, percentEncodedRelativePath: String, queryItems: [URLQueryItem] = []) -> URL? {
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        var basePath = comps.percentEncodedPath
+        while basePath.hasSuffix("/") { basePath.removeLast() }
+        let trimmed = percentEncodedRelativePath.hasPrefix("/")
+            ? String(percentEncodedRelativePath.dropFirst())
+            : percentEncodedRelativePath
+        comps.percentEncodedPath = basePath.isEmpty ? "/\(trimmed)" : "\(basePath)/\(trimmed)"
+        if !queryItems.isEmpty { comps.queryItems = queryItems }
+        return comps.url
+    }
+
     private static func encodePathSegment(_ raw: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/")
+        allowed.remove(charactersIn: "/%?&#")
         return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
     }
 }

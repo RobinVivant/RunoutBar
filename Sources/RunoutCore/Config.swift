@@ -79,6 +79,9 @@ public struct AppConfig: Codable, Sendable {
     /// `title` is the name the account's source gives it, for an account whose id is not one to show.
     public func identity(for account: String, provider: Provider, index: Int, title: String? = nil) -> AccountIdentity {
         let style = accounts[account]
+            ?? (account.hasPrefix(AccountDefaults.codexPoolPrefix)
+                ? title.flatMap { accounts[AccountDefaults.codexPoolPrefix + $0] }
+                : nil)
         return AccountDefaults.fallbackIdentity(for: account, provider: provider, index: index,
                                                 title: title, style: style)
     }

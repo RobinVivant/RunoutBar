@@ -3,9 +3,11 @@
 A banked reset clears an account's limits before their own reset. The Usage tab counts them per
 account with the earliest expiry, and each account's detail view shows what it holds.
 
-- **Pooled Codex** shows the reset count reported by TeamClaude for each subscription.
-  Use TeamClaude's Resets panel to spend one. The direct CLI only knows its own login,
-  so these counts are read-only on the Mac and iPhone.
+- **Pooled Codex** shows the reset count reported by TeamClaude for each subscription and lets you
+  list and spend credits directly from both the Mac and iPhone apps through TeamClaude's control
+  routes (`GET /teamclaude/resets`, `POST /teamclaude/resets/read`, `POST /teamclaude/resets/redeem`),
+  just like Claude accounts. Each spend requires confirmation (and Face ID on iPhone), displays
+  TeamClaude's warnings when the weekly window is not exhausted, and cannot be undone.
 - **Direct Codex** lists each reset with its expiry. **Use a Reset…** asks for
   confirmation, then spends the one that expires first through the Codex app server
   (`account/rateLimitResetCredit/consume`). A spend cannot be undone. When no limit is reached,
@@ -21,7 +23,7 @@ account with the earliest expiry, and each account's detail view shows what it h
   no weekly limit is exhausted), then sends `POST /teamclaude/resets/redeem`. A spend cannot be
   undone. A listing older than 15 minutes must be read again before a spend.
 
-## How a Claude reset is spent
+## How a TeamClaude reset is spent (Claude and pooled Codex)
 
 Runout Bar uses TeamClaude's control-plane HTTP routes (`/teamclaude/resets`,
 `/teamclaude/resets/read`, `/teamclaude/resets/redeem`, or `/teamrouter/resets*` when configured):
@@ -37,9 +39,10 @@ Runout Bar uses TeamClaude's control-plane HTTP routes (`/teamclaude/resets`,
 
 ## Limits and safeguards
 
-- Upstream calls to Anthropic are serialized and rate-limit guarded inside TeamClaude (including its
+- Upstream calls are serialized and rate-limit guarded inside TeamClaude (including its
   2-minute read floor, 1-hour post-claim safety hold on the HTTP route, and idempotent replay
-  protection); Runout Bar also queues its reset calls per account and honors `retryAt` on HTTP 429.
+  protection); Runout Bar also queues Claude and pooled Codex reset calls in separate queues per
+  account and honors `retryAt` on HTTP 429.
 - While a call waits in Runout Bar's queue, its card shows when it goes out, a countdown and
   **Stop Waiting**, and the popover footer counts the calls waiting.
 - If a spend request times out or receives HTTP 502 without a verdict, Runout Bar marks the attempt

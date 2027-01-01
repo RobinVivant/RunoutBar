@@ -133,7 +133,7 @@ struct AccountDetailView: View {
                 }
             }
             .task(id: accountID) {
-                if account.provider == .claude && account.resets != nil {
+                if account.canManageProxyResets && account.resets != nil {
                     await model.loadCachedClaudeResets()
                 }
             }

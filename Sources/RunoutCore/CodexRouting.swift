@@ -59,6 +59,9 @@ public struct CodexRouting {
                     if !needsKey {
                         try await router.verify(settings, receipt: receipt, local: local)
                         if receipt.phase != .installed { try router.save(receipt, phase: .installed) }
+                        CodexThreadProviderSync.migrate(codexConfigFile: settings.file,
+                                                        from: CodexThreadProviderSync.openAIProvider,
+                                                        to: CodexProviderSettings.providerID)
                         return .pooled
                     }
                 }
@@ -111,6 +114,43 @@ public struct CodexRouting {
             return .authRequired
         } catch {
             return .failed("Could not reload TeamClaude.")
+        }
+    }
+
+    /// True when the running proxy reports a name collision involving a Codex account.
+    public static func hasCodexNameCollision(accounts: [AccountSnapshot], proxy: ProxySnapshot) -> Bool {
+        guard !proxy.codexSignIns.isEmpty, accounts.contains(where: \.ambiguousRoute) else { return false }
+        func normalized(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        var codexNames: Set<String> = []
+        for signIn in proxy.codexSignIns {
+            let key = normalized(signIn.account)
+            guard !key.isEmpty else { continue }
+            if !codexNames.insert(key).inserted { return true }
+        }
+        return accounts.contains { $0.provider == .claude && codexNames.contains(normalized($0.id)) }
+            || accounts.contains { $0.isPooledCodex && $0.ambiguousRoute }
+    }
+
+    /// Rename colliding local Codex entries (`<name> (Codex)`) and reload the local proxy so
+    /// manual switching and banked resets work unambiguously for both Claude and Codex accounts.
+    public static func disambiguateAccountNames(config: AppConfig, proxy: ProxySnapshot,
+                                                accounts: [AccountSnapshot], automatic: Bool,
+                                                environment: [String: String]) async -> Bool {
+        guard automatic, proxy.up, !config.teamClaudeDisabled, !config.codexDisabled,
+              hasCodexNameCollision(accounts: accounts, proxy: proxy),
+              let local = LocalTeamClaudeProxy(dashboard: config.dashboard, port: proxy.port, environment: environment)
+        else { return false }
+        defer { local.session.invalidateAndCancel() }
+        do {
+            let file = try local.clientFile()
+            _ = try file.disambiguateCodexNames()
+            let needsKey = try await local.access() == .keyRequired
+            try await local.reload(file: needsKey ? file : nil)
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -169,6 +209,9 @@ public struct CodexRouting {
             throw error
         }
         try save(receipt, phase: .installed)
+        CodexThreadProviderSync.migrate(codexConfigFile: settings.file,
+                                        from: CodexThreadProviderSync.openAIProvider,
+                                        to: CodexProviderSettings.providerID)
         return .pooled
     }
 
@@ -205,6 +248,9 @@ public struct CodexRouting {
             try await CodexProviderSettings.write(settings.restoreParams(explicit: receipt.explicitOpenAI),
                                                    cli: cli, environment: environment)
         }
+        CodexThreadProviderSync.migrate(codexConfigFile: receipt.codexFile,
+                                        from: CodexProviderSettings.providerID,
+                                        to: CodexThreadProviderSync.openAIProvider)
         if let fingerprint = receipt.fingerprint {
             // On opt-out the status command may already be disabled. Only use the recorded local
             // endpoint for cleanup, and only with the same file and a matching current port.

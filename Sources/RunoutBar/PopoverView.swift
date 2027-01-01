@@ -107,7 +107,9 @@ struct PopoverView: View {
                 .help(sourcesHelp)
                 Spacer(minLength: 0)
                 if !model.apiQueue.entries.isEmpty {
-                    QueueBadge(queue: model.apiQueue)
+                    QueueBadge(queue: model.apiQueue, providerName: "Anthropic")
+                } else if !model.codexQueue.entries.isEmpty {
+                    QueueBadge(queue: model.codexQueue, providerName: "Codex")
                 } else if let last = model.lastRefresh {
                     Text("Updated \(Format.time(last))")
                         .help(refreshTooltip(last: last))

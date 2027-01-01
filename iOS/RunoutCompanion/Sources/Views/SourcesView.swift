@@ -131,7 +131,9 @@ struct SourcesView: View {
                         let stage = signIn.stage(at: now)
                         let color: Color = stage >= .urgent ? RunoutPalette.red
                             : (stage > .ok ? RunoutPalette.amber : RunoutPalette.ok)
-                        let title = Alerts.signInTitle(signIn) { store.snapshot.identity(for: $0).label }
+                        let title = Alerts.signInTitle(signIn, accounts: store.snapshot.accounts) {
+                            store.snapshot.identity(for: $0).label
+                        }
 
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {

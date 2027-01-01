@@ -166,12 +166,15 @@ import Testing
     actor MockDelegate: CompanionServerDelegate {
         var currentSnap = DemoSnapshot.make().snapshot
         var switchCalls: [String] = []
+        var readResetCalls: [String] = []
         var spendCalls: [SpendResetRequest] = []
         var spendOutcome = "spent"
         var subscriptions: [String: SubscriptionRecord] = [:]
         var devices: [String: DeviceRegistration] = [:]
+        var cachedResets: [String: ClaudeResetStatus] = [:]
 
         func setSpendOutcome(_ v: String) { spendOutcome = v }
+        func setCachedReset(_ id: String, status: ClaudeResetStatus) { cachedResets[id] = status }
 
         func snapshot() async -> CompanionSnapshot { currentSnap }
         func history(since: Date?) async -> HistoryDeltaResponse {
@@ -190,9 +193,11 @@ import Testing
         func restartProxy() async -> ActionResponse {
             ActionResponse(ok: true, message: "Restarted", snapshot: currentSnap)
         }
-        func cachedClaudeResets(_ accountID: String) async -> ClaudeResetStatus? { nil }
+        func cachedClaudeResets(_ accountID: String) async -> ClaudeResetStatus? { cachedResets[accountID] }
         func readClaudeResets(_ accountID: String) async -> Result<ClaudeResetStatus, CompanionFailure> {
-            .failure(CompanionFailure("none"))
+            readResetCalls.append(accountID)
+            if let status = cachedResets[accountID] { return .success(status) }
+            return .failure(CompanionFailure("none"))
         }
         func spendReset(_ request: SpendResetRequest) async -> ActionResponse {
             spendCalls.append(request)
@@ -308,5 +313,58 @@ import Testing
         }
         #expect(collected.contains("event: snapshot"))
         #expect(collected.contains("data: "))
+    }
+
+    @Test func pooledCodexAccountIDsWithSpacesAndParensRouteCleanlyThroughCompanionServer() async throws {
+        let delegate = MockDelegate()
+        let codexID = "codex:ada@example.com (Codex)"
+        let creditID = "RateLimitResetCredit_6959a05252008191ae616fc97d19b365"
+        let resetStatus = ClaudeResetStatus(
+            provider: .codex, eligible: true, atLimit: true, exhausted: ["weekly"],
+            grants: [ClaudeResetGrant(id: creditID, kind: .codex, label: "Weekly reset",
+                                      resetsLeft: 1, clears: [], usableNow: true, paused: false, isNext: false)],
+            readAt: Date()
+        )
+        await delegate.setCachedReset(codexID, status: resetStatus)
+
+        let token = "test-secret-token-codex"
+        let server = CompanionServer(token: token, delegate: delegate)
+        let port = try await server.start(port: 0, allowLocalNetwork: false, hostName: "TestMac")
+        defer { Task { await server.stop() } }
+
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/%?&#")
+        let encodedID = try #require(codexID.addingPercentEncoding(withAllowedCharacters: allowed))
+        var comps = URLComponents(string: "http://127.0.0.1:\(port)")!
+        comps.percentEncodedPath = "/v1/accounts/\(encodedID)/resets/read"
+        let readURL = try #require(comps.url)
+        #expect(!readURL.absoluteString.contains("%2520"))
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+
+        var readReq = URLRequest(url: readURL)
+        readReq.httpMethod = "POST"
+        readReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (readData, readResp) = try await session.data(for: readReq)
+        #expect((readResp as? HTTPURLResponse)?.statusCode == 200)
+        let decoded = try decoder.decode(ClaudeResetStatus.self, from: readData)
+        #expect(decoded.provider == .codex)
+        #expect(decoded.grants.first?.id == creditID)
+        #expect(await delegate.readResetCalls == [codexID])
+
+        var spendReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/actions/resets/spend")!)
+        spendReq.httpMethod = "POST"
+        spendReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        spendReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        spendReq.httpBody = try encoder.encode(SpendResetRequest(account: codexID, grantID: creditID, idempotencyKey: "codex-k1"))
+        let (_, spendResp) = try await session.data(for: spendReq)
+        #expect((spendResp as? HTTPURLResponse)?.statusCode == 200)
+        #expect(await delegate.spendCalls.first?.account == codexID)
+        #expect(await delegate.spendCalls.first?.grantID == creditID)
     }
 }

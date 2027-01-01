@@ -1,15 +1,16 @@
 import Foundation
 
-/// One banked Claude reset, as the proxy's control routes or Anthropic list it for the account.
+/// One banked reset, as the proxy's control routes list it for a Claude or pooled Codex account.
 public struct ClaudeResetGrant: Identifiable, Codable, Sendable, Hashable {
     public enum Kind: String, Codable, Sendable, Hashable {
-        case weekly, fable, session
+        case weekly, fable, session, codex
 
         public var title: String {
             switch self {
             case .weekly: return "Weekly"
             case .fable: return "Fable"
             case .session: return "Session"
+            case .codex: return "Codex"
             }
         }
     }
@@ -58,6 +59,7 @@ public struct ClaudeResetGrant: Identifiable, Codable, Sendable, Hashable {
 
 /// An account's reset status, read from the running proxy's control routes.
 public struct ClaudeResetStatus: Codable, Sendable, Hashable {
+    public var provider: Provider = .claude
     public var eligible: Bool
     public var ineligibleReason: String?
     public var atLimit: Bool
@@ -72,10 +74,16 @@ public struct ClaudeResetStatus: Codable, Sendable, Hashable {
     public var error: String? = nil
     public var fleetHoldUntil: Date? = nil
 
-    public init(eligible: Bool, ineligibleReason: String? = nil, atLimit: Bool, exhausted: [String],
-                cooldownUntil: Date? = nil, weeklyResetsAt: Date? = nil, grants: [ClaudeResetGrant],
-                readAt: Date, readableAt: Date? = nil, stale: Bool = false, error: String? = nil,
-                fleetHoldUntil: Date? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case provider, eligible, ineligibleReason, atLimit, exhausted, cooldownUntil, weeklyResetsAt,
+             grants, readAt, readableAt, stale, error, fleetHoldUntil
+    }
+
+    public init(provider: Provider = .claude, eligible: Bool, ineligibleReason: String? = nil, atLimit: Bool,
+                exhausted: [String], cooldownUntil: Date? = nil, weeklyResetsAt: Date? = nil,
+                grants: [ClaudeResetGrant], readAt: Date, readableAt: Date? = nil, stale: Bool = false,
+                error: String? = nil, fleetHoldUntil: Date? = nil) {
+        self.provider = provider
         self.eligible = eligible
         self.ineligibleReason = ineligibleReason
         self.atLimit = atLimit
@@ -88,6 +96,23 @@ public struct ClaudeResetStatus: Codable, Sendable, Hashable {
         self.stale = stale
         self.error = error
         self.fleetHoldUntil = fleetHoldUntil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decodeIfPresent(Provider.self, forKey: .provider) ?? .claude
+        eligible = try c.decode(Bool.self, forKey: .eligible)
+        ineligibleReason = try c.decodeIfPresent(String.self, forKey: .ineligibleReason)
+        atLimit = try c.decode(Bool.self, forKey: .atLimit)
+        exhausted = try c.decode([String].self, forKey: .exhausted)
+        cooldownUntil = try c.decodeIfPresent(Date.self, forKey: .cooldownUntil)
+        weeklyResetsAt = try c.decodeIfPresent(Date.self, forKey: .weeklyResetsAt)
+        grants = try c.decode([ClaudeResetGrant].self, forKey: .grants)
+        readAt = try c.decode(Date.self, forKey: .readAt)
+        readableAt = try c.decodeIfPresent(Date.self, forKey: .readableAt)
+        stale = try c.decodeIfPresent(Bool.self, forKey: .stale) ?? false
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        fleetHoldUntil = try c.decodeIfPresent(Date.self, forKey: .fleetHoldUntil)
     }
 
     /// A spend may name a reset from a reading this recent; the server checks the claim itself.
@@ -112,6 +137,9 @@ public struct ClaudeResetStatus: Codable, Sendable, Hashable {
     /// Reasons a spend may be wasted or refused. They do not prevent a manual confirmation.
     public func warnings(_ grant: ClaudeResetGrant, now: Date) -> [String] {
         if let serverWarnings = grant.serverWarnings { return serverWarnings }
+        if provider == .codex || grant.kind == .codex {
+            return atLimit ? [] : ["Weekly window is not exhausted."]
+        }
         var warnings: [String] = []
         if !atLimit, grant.useRequiresLimit != false {
             warnings.append("This account is not at a usage limit. Anthropic may still accept, and the reset is then spent.")

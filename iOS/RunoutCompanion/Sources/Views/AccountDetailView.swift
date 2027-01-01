@@ -65,7 +65,7 @@ struct AccountDetailView: View {
                 Text("Resets your current Codex usage limits on your Mac. This cannot be undone.")
             }
             .confirmationDialog(
-                "Spend 1 Claude Banked Reset?",
+                proxyResetDialogTitle(for: account),
                 isPresented: Binding(
                     get: { pendingClaudeGrant != nil },
                     set: { if !$0 { pendingClaudeGrant = nil } }
@@ -82,7 +82,7 @@ struct AccountDetailView: View {
                     pendingClaudeGrant = nil
                 }
             } message: {
-                Text("Claims the selected reset grant through TeamClaude on your Mac. This cannot be undone.")
+                Text(proxyResetDialogMessage(for: account))
             }
         } else {
             GlassCard {
@@ -242,6 +242,12 @@ struct AccountDetailView: View {
                     }
                 }
 
+                if account.ambiguousRoute {
+                    Text("TeamClaude needs a unique account name before routing can switch here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 if let xu = account.extraUsageInfo, let summary = xu.spendSummary {
                     Text("Extra usage: \(summary)")
                         .font(.caption)
@@ -275,11 +281,7 @@ struct AccountDetailView: View {
                         .foregroundStyle(exp.timeIntervalSince(now) <= 7 * 86_400 ? RunoutPalette.amber : .secondary)
                 }
 
-                if account.isPooledCodex {
-                    Text("TeamClaude reports this subscription's resets. They are read-only here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if account.isDirectCodex {
+                if account.isDirectCodex {
                     if (resets?.available ?? 0) > 0 {
                         Button("Spend 1 Codex Reset (Face ID)", role: .destructive) {
                             confirmSpendCodex = true
@@ -291,7 +293,7 @@ struct AccountDetailView: View {
                     Text("TeamClaude needs a unique account name to read or spend a reset here.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else if account.canManageClaudeResets {
+                } else if account.canManageProxyResets {
                     Button {
                         Task { await store.readClaudeResets(account.id) }
                     } label: {
@@ -315,16 +317,34 @@ struct AccountDetailView: View {
                     }
 
                     if let claudeStatus {
+                        let fresh = claudeStatus.isFresh(at: now)
+                        if claudeStatus.grants.isEmpty {
+                            Text("No reset credits currently listed for this account.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(claudeStatus.grants) { grant in
                             let blocked = claudeStatus.blocked(grant, now: now)
-                            HStack {
+                            let warnings = claudeStatus.warnings(grant, now: now)
+                            HStack(alignment: .top, spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(grant.kind.title) reset · \(grant.resetsLeft) left")
+                                    Text(grantTitle(grant))
                                         .font(.subheadline.weight(.medium))
+                                    if let ends = grant.endsAt {
+                                        Text("Expires \(Format.day(ends))")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
                                     if let blocked {
                                         Text(blocked)
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
+                                    } else {
+                                        ForEach(warnings, id: \.self) { warning in
+                                            Text(warning)
+                                                .font(.caption2)
+                                                .foregroundStyle(RunoutPalette.amber)
+                                        }
                                     }
                                 }
                                 Spacer()
@@ -333,8 +353,13 @@ struct AccountDetailView: View {
                                 }
                                 .buttonStyle(.glassProminent)
                                 .controlSize(.small)
-                                .disabled(blocked != nil || store.isDemoMode || store.actionInFlight)
+                                .disabled(blocked != nil || !fresh || store.isDemoMode || store.actionInFlight)
                             }
+                        }
+                        if !fresh {
+                            Text("Reading expired. Refresh live resets before spending.")
+                                .font(.caption2)
+                                .foregroundStyle(RunoutPalette.amber)
                         }
                     }
                 }
@@ -515,6 +540,24 @@ struct AccountDetailView: View {
             exponent: 2
         )
         Task { await store.upsertSubscription(record) }
+    }
+
+    private func proxyResetDialogTitle(for account: AccountSnapshot) -> String {
+        account.provider == .codex ? "Spend 1 Codex Banked Reset?" : "Spend 1 Claude Banked Reset?"
+    }
+
+    private func proxyResetDialogMessage(for account: AccountSnapshot) -> String {
+        if account.provider == .codex {
+            return "Claims the selected Codex reset credit through TeamClaude on your Mac. This cannot be undone."
+        }
+        return "Claims the selected reset grant through TeamClaude on your Mac. This cannot be undone."
+    }
+
+    private func grantTitle(_ grant: ClaudeResetGrant) -> String {
+        if let label = grant.label, !label.isEmpty {
+            return "\(label) · \(grant.resetsLeft) left"
+        }
+        return "\(grant.kind.title) reset · \(grant.resetsLeft) left"
     }
 }
 

@@ -359,8 +359,10 @@ private final class AttemptCounter: @unchecked Sendable {
 
         let cached = try await ClaudeResets.fetchCached(dashboard: dashboard, apiKey: "secret-key",
                                                         session: session, now: now)
-        #expect(cached.keys.sorted() == ["a@example.com"])
+        #expect(cached.keys.sorted() == ["a@example.com", "codex:openai"])
+        #expect(cached["a@example.com"]?.provider == .claude)
         #expect(cached["a@example.com"]?.grants.map(\.id) == ["grant_1"])
+        #expect(cached["codex:openai"]?.provider == .codex)
 
         let read = try await ClaudeResets.list(dashboard: dashboard, apiKey: "secret-key",
                                                account: "a@example.com", session: session, now: now)
@@ -481,5 +483,82 @@ private final class AttemptCounter: @unchecked Sendable {
         }
         #expect(claimErr?.authRequired == true)
         #expect(claimErr?.sent == false)
+    }
+
+    @Test func pooledCodexResetReadClaimAndReplaySupportRealCreditIDs() async throws {
+        let creditID = "RateLimitResetCredit_6959a05252008191ae616fc97d19b365"
+        let server = try await StubServer { req in
+            if req.method == "POST", req.path == "/teamclaude/resets/read" {
+                return (200, """
+                {"ok":true,"account":"ada@example.com (Codex)","read":true,"readableAt":\(millis(120)),
+                 "details":{"provider":"codex","error":null,"seenAt":\(millis(-5)),"stale":false,"retryAt":null,
+                  "ineligibleReason":null,"atLimit":true,"exhausted":["weekly"],"cooldownUntil":null,
+                  "weeklyResetsAt":\(millis(7200)),"fleetHoldUntil":null,"grants":[
+                    {"id":"\(creditID)","kind":"codex","label":"Weekly reset","resetsLeft":1,"resetsTotal":null,
+                     "clears":[],"endsAt":\(millis(86_400)),"next":false,"blocked":null,"warnings":[]}]}}
+                """)
+            }
+            if req.method == "POST", req.path == "/teamclaude/resets/redeem" {
+                return (200, #"{"ok":true,"account":"ada@example.com (Codex)","redeemed":true,"result":"already_redeemed","message":"Manually redeemed"}"#)
+            }
+            return (404, "{}")
+        }
+        defer { server.stop() }
+        let session = URLSession(configuration: .ephemeral)
+        let dashboard = "http://127.0.0.1:\(server.port)/teamclaude/dashboard"
+
+        let status = try await ClaudeResets.list(dashboard: dashboard, apiKey: "secret",
+                                                 account: "ada@example.com (Codex)", provider: .codex,
+                                                 session: session, now: now)
+        #expect(status.provider == .codex)
+        #expect(status.atLimit)
+        #expect(status.grants.count == 1)
+        let grant = try #require(status.grants.first)
+        #expect(grant.id == creditID)
+        #expect(grant.kind == .codex)
+        #expect(grant.label == "Weekly reset")
+        #expect(status.blocked(grant, now: now) == nil)
+        #expect(status.warnings(grant, now: now).isEmpty)
+
+        // Backwards-compatible Codable decode defaults missing provider to .claude while preserving .codex.
+        let encoded = try JSONEncoder().encode(status)
+        let roundTrip = try JSONDecoder().decode(ClaudeResetStatus.self, from: encoded)
+        #expect(roundTrip.provider == .codex)
+        let legacyJSON = Data("""
+        {"eligible":true,"atLimit":false,"exhausted":[],"grants":[],"readAt":0}
+        """.utf8)
+        let legacy = try JSONDecoder().decode(ClaudeResetStatus.self, from: legacyJSON)
+        #expect(legacy.provider == .claude)
+
+        // Real 53-char Codex credit IDs are accepted for .codex, rejected for .claude.
+        var claudeRejected: ClaudeResets.Failure?
+        do {
+            _ = try await ClaudeResets.claim(dashboard: dashboard, apiKey: "secret",
+                                             account: "ada@example.com", grantID: creditID,
+                                             provider: .claude, session: session)
+        } catch let failure as ClaudeResets.Failure {
+            claudeRejected = failure
+        }
+        #expect(claudeRejected?.sent == false)
+
+        for badCodexID in ["", "bad id", "a/b", String(repeating: "x", count: 129)] {
+            var badErr: ClaudeResets.Failure?
+            do {
+                _ = try await ClaudeResets.claim(dashboard: dashboard, apiKey: "secret",
+                                                 account: "ada@example.com (Codex)", grantID: badCodexID,
+                                                 provider: .codex, session: session)
+            } catch let failure as ClaudeResets.Failure {
+                badErr = failure
+            }
+            #expect(badErr?.sent == false)
+        }
+
+        let verdict = try await ClaudeResets.claim(dashboard: dashboard, apiKey: "secret",
+                                                   account: "ada@example.com (Codex)", grantID: creditID,
+                                                   provider: .codex, session: session)
+        #expect(verdict == .spent(cleared: [], resetsLeft: nil, replay: true))
+        #expect(server.requests.count == 2)
+        #expect(server.requests[1].body?["account"]?.string == "ada@example.com (Codex)")
+        #expect(server.requests[1].body?["grantId"]?.string == creditID)
     }
 }

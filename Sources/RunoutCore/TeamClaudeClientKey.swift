@@ -71,6 +71,106 @@ struct TeamClaudeClientKey {
         try edit(key: nil, fingerprint: fingerprint)
     }
 
+    /// Give colliding Codex entries a unique name in the local TeamClaude config so
+    /// name-based control routes (`switch`, `resets/read`, `resets/redeem`) can address
+    /// both Claude and Codex accounts unambiguously. Never renames non-Codex entries
+    /// or modifies credentials.
+    func disambiguateCodexNames() throws -> Bool {
+        let lock = try TeamClaudeConfigLock(file)
+        defer { lock.release() }
+        let resolved = file.resolvingSymlinksInPath()
+        let original = try Data(contentsOf: resolved)
+        guard var root = try JSONSerialization.jsonObject(with: original) as? [String: Any],
+              let proxy = root["proxy"] as? [String: Any],
+              var accounts = root["accounts"] as? [[String: Any]]
+        else { throw Failure.invalidConfig }
+        guard (proxy["port"] as? Int ?? 3456) == port else { throw Failure.wrongProxy }
+
+        func normalized(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+
+        var nonCodexNames: Set<String> = []
+        var usedNormalized: Set<String> = []
+        for account in accounts {
+            if let name = account["name"] as? String {
+                let key = normalized(name)
+                if !key.isEmpty {
+                    usedNormalized.insert(key)
+                    if (account["provider"] as? String) != "codex" {
+                        nonCodexNames.insert(key)
+                    }
+                }
+            }
+            for field in ["accountUuid", "orgUuid"] {
+                if let raw = account[field] as? String {
+                    let key = normalized(raw)
+                    if !key.isEmpty { usedNormalized.insert(key) }
+                }
+            }
+        }
+
+        var seenCodexNames: Set<String> = []
+        var renames: [(from: String, to: String)] = []
+        var changed = false
+
+        for index in accounts.indices {
+            guard (accounts[index]["provider"] as? String) == "codex",
+                  let rawName = accounts[index]["name"] as? String else { continue }
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = trimmed.lowercased()
+            guard !key.isEmpty else { continue }
+
+            let collidesWithOtherProvider = nonCodexNames.contains(key)
+            let collidesWithEarlierCodex = !seenCodexNames.insert(key).inserted
+            guard collidesWithOtherProvider || collidesWithEarlierCodex else { continue }
+
+            var candidate = "\(trimmed) (Codex)"
+            var suffix = 2
+            while usedNormalized.contains(normalized(candidate)) || candidate.allSatisfy(\.isNumber) {
+                candidate = "\(trimmed) (Codex \(suffix))"
+                suffix += 1
+            }
+            usedNormalized.insert(normalized(candidate))
+            accounts[index]["name"] = candidate
+            renames.append((from: rawName, to: candidate))
+            changed = true
+        }
+
+        guard changed else { return false }
+        root["accounts"] = accounts
+
+        // Carry unambiguous renames into explicit Codex routes without touching Claude routes.
+        if var routes = root["routes"] as? [[String: Any]], !renames.isEmpty {
+            var singleRename: [String: String] = [:]
+            var duplicateSources: Set<String> = []
+            for pair in renames {
+                if singleRename[pair.from] != nil {
+                    duplicateSources.insert(pair.from)
+                } else {
+                    singleRename[pair.from] = pair.to
+                }
+            }
+            for dup in duplicateSources { singleRename.removeValue(forKey: dup) }
+            if !singleRename.isEmpty {
+                for rIndex in routes.indices {
+                    guard (routes[rIndex]["provider"] as? String) == "codex",
+                          let routeAccounts = routes[rIndex]["accounts"] as? [String] else { continue }
+                    var seen: Set<String> = []
+                    let mapped = routeAccounts.map { singleRename[$0] ?? $0 }.filter { seen.insert($0).inserted }
+                    routes[rIndex]["accounts"] = mapped
+                }
+                root["routes"] = routes
+            }
+        }
+
+        var data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .withoutEscapingSlashes])
+        data.append(0x0A)
+        guard try Data(contentsOf: resolved) == original else { throw Failure.conflict }
+        try SecureFileStore.writeAtomic(data, to: resolved)
+        return true
+    }
+
     private func edit(key: String?, fingerprint: String) throws {
         let lock = try TeamClaudeConfigLock(file)
         defer { lock.release() }

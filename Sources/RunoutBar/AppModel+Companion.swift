@@ -492,14 +492,14 @@ private final class CompanionBridge: CompanionServerDelegate, @unchecked Sendabl
         guard let account = await model.account(request.account) else {
             return ActionResponse(ok: false, message: "Account is no longer available. Refresh and try again.")
         }
-        if account.isPooledCodex {
-            return ActionResponse(ok: false, message: "Use TeamClaude to spend this Codex account's reset.")
-        }
         if account.isDirectCodex {
             return await model.performCodexReset(creditID: request.grantID, idempotencyKey: request.idempotencyKey)
         }
-        guard account.provider == .claude, let grantID = request.grantID, !grantID.isEmpty else {
-            return ActionResponse(ok: false, message: "Missing Claude reset grant ID")
+        if account.ambiguousRoute {
+            return ActionResponse(ok: false, message: "TeamClaude needs a unique account name to spend this reset.")
+        }
+        guard account.canManageProxyResets, let grantID = request.grantID, !grantID.isEmpty else {
+            return ActionResponse(ok: false, message: "Missing reset grant ID")
         }
         return await model.performClaudeReset(account: request.account, grantID: grantID)
     }

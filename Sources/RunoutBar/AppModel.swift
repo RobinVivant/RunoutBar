@@ -140,6 +140,8 @@ final class AppModel {
     private(set) var claudeResetsError: [String: ClaudeResets.Failure] = [:]
     /// The calls to Anthropic that are waiting or on their way, and the rate limits in force.
     private(set) var apiQueue = APIQueue.Snapshot()
+    /// The calls to Codex reset endpoints that are waiting or on their way.
+    private(set) var codexQueue = APIQueue.Snapshot()
 
     /// Whether TeamClaude's CLI is on this Mac.
     private(set) var teamClaude: TeamClaudeInstall.Finding = .found("")
@@ -240,6 +242,8 @@ final class AppModel {
     @ObservationIgnored private var nodeFolders: [String] = []
     /// Every call this app makes to Anthropic goes through this one queue.
     @ObservationIgnored private let anthropicQueue = APIQueue()
+    /// Pooled Codex reset reads/spends use a separate queue so Anthropic holds never block Codex.
+    @ObservationIgnored private let codexResetQueue = APIQueue()
     /// The running call per queue lane, so it can be cancelled.
     @ObservationIgnored private var claudeCalls: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -289,6 +293,9 @@ final class AppModel {
         }
         Task { [weak self, updates = anthropicQueue.updates] in
             for await snapshot in updates { self?.apiQueue = snapshot }
+        }
+        Task { [weak self, updates = codexResetQueue.updates] in
+            for await snapshot in updates { self?.codexQueue = snapshot }
         }
     }
 
@@ -427,6 +434,14 @@ final class AppModel {
                 // A restart or a reload outside the app may already have picked up the change.
                 codexReloadPending = false
                 if reconnectSubject == Self.newCodexAccount.id { clearReconnect() }
+            }
+        }
+        if automatic, !readOnly, configError == nil, case .success(let status) = pool,
+           CodexRouting.hasCodexNameCollision(accounts: status.accounts, proxy: status.proxy) {
+            if await CodexRouting.disambiguateAccountNames(config: config, proxy: status.proxy,
+                                                           accounts: status.accounts, automatic: automatic,
+                                                           environment: env) {
+                pool = await Self.fetchPool(cli: teamclaudePath, config: config, env: env)
             }
         }
         var merged: [AccountSnapshot] = []
@@ -868,7 +883,15 @@ final class AppModel {
         }
         let result = try? await Shell.run(teamclaudePath, ["switch", name], environment: toolEnvironment, timeout: 15)
         let ok = result?.status == 0
-        let msg = ok ? "Preferred account set to \(identity(account).label)" : "Could not switch account"
+        let warning = result?.errorOutput.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { $0.hasPrefix("Warning:") }
+        let msg: String
+        if ok {
+            msg = warning ?? "Preferred account set to \(identity(account).label)"
+        } else {
+            msg = "Could not switch account"
+        }
         flash(msg)
         await refresh()
         return ActionResponse(ok: ok, message: msg, snapshot: makeCompanionSnapshot())
@@ -1104,14 +1127,15 @@ final class AppModel {
         }
     }
 
-    /// Read one Claude account's resets through the proxy's control route (`POST /teamclaude/resets/read`).
-    /// Spends nothing. The call joins the queue: when Anthropic rate-limits it, it waits there and
+    /// Read one pooled account's resets through the proxy's control route (`POST /teamclaude/resets/read`).
+    /// Spends nothing. The call joins the provider's queue: when rate-limited, it waits there and
     /// goes out again once the limit clears. An earlier reading stays until a new one arrives.
     @discardableResult
     func loadClaudeResets(_ account: String) -> Task<Void, Never>? {
-        guard self.account(account)?.canManageClaudeResets == true else { return nil }
+        guard let target = self.account(account), target.canManageProxyResets,
+              let proxyName = target.switchName else { return nil }
         if demo {
-            claudeResets[account] = DemoData.resets(now: Date())
+            claudeResets[account] = DemoData.resets(now: Date(), provider: target.provider)
             return nil
         }
         let lane = Self.lane(account, .read)
@@ -1121,14 +1145,16 @@ final class AppModel {
         let dashboard = config.dashboard
         let port = proxy.port
         let apiKey = effectiveProxyApiKey
-        let queue = anthropicQueue
+        let provider = target.provider
+        let queue = provider == .codex ? codexResetQueue : anthropicQueue
         // A snapshot run does not wait out a rate limit; it falls back to a sample listing.
         let maxWait: TimeInterval? = readOnly ? 0 : nil
         let task = Task {
             do {
                 let status = try await queue.run(lane: lane, label: "Read resets: \(identity(account).label)",
                                                  maxWait: maxWait) {
-                    try await ClaudeResets.list(dashboard: dashboard, port: port, apiKey: apiKey, account: account)
+                    try await ClaudeResets.list(dashboard: dashboard, port: port, apiKey: apiKey,
+                                                account: proxyName, provider: provider)
                 }
                 proxyAuthRequired = false
                 claudeResets[account] = status
@@ -1152,14 +1178,18 @@ final class AppModel {
         claudeCalls[Self.lane(account, call)]?.cancel()
     }
 
-    /// Where an account's call stands in the queue, or nil when it has none there.
-    func queueState(_ account: String, _ call: ClaudeCall) -> APIQueue.State? {
-        apiQueue.entry(lane: Self.lane(account, call))?.state
+    private func queueSnapshot(for account: String) -> APIQueue.Snapshot {
+        self.account(account)?.provider == .codex ? codexQueue : apiQueue
     }
 
-    /// When Anthropic's rate limit on this kind of call clears for the account, if one is known.
+    /// Where an account's call stands in the queue, or nil when it has none there.
+    func queueState(_ account: String, _ call: ClaudeCall) -> APIQueue.State? {
+        queueSnapshot(for: account).entry(lane: Self.lane(account, call))?.state
+    }
+
+    /// When upstream's rate limit on this kind of call clears for the account, if one is known.
     func rateLimitedUntil(_ account: String, _ call: ClaudeCall) -> Date? {
-        apiQueue.holds[Self.lane(account, call)]
+        queueSnapshot(for: account).holds[Self.lane(account, call)]
     }
 
     /// A listing for snapshot rendering, when Anthropic rate-limits the live read.
@@ -1195,8 +1225,9 @@ final class AppModel {
 
     func performClaudeReset(account: String, grantID: String) async -> ActionResponse {
         if refusedInDemo() { return ActionResponse(ok: false, message: "Demo mode is active") }
-        guard self.account(account)?.canManageClaudeResets == true else {
-            return ActionResponse(ok: false, message: "A Claude reset needs a uniquely named Claude subscription.")
+        guard let target = self.account(account), target.canManageProxyResets,
+              let proxyName = target.switchName else {
+            return ActionResponse(ok: false, message: "Reading or spending resets needs a uniquely named TeamClaude subscription.")
         }
         guard resetPhase != .applying else {
             return ActionResponse(ok: false, message: "A reset is already in progress")
@@ -1208,7 +1239,8 @@ final class AppModel {
         let dashboard = config.dashboard
         let port = proxy.port
         let apiKey = effectiveProxyApiKey
-        let queue = anthropicQueue
+        let provider = target.provider
+        let queue = provider == .codex ? codexResetQueue : anthropicQueue
         let sent = OSAllocatedUnfairLock(initialState: false)
         var outcomeHolder: ActionResponse?
         let task = Task {
@@ -1220,7 +1252,7 @@ final class AppModel {
                 let verdict = try await queue.run(lane: lane, label: "Spend a reset: \(identity(account).label)") {
                     sent.withLock { $0 = true }
                     return try await ClaudeResets.claim(dashboard: dashboard, port: port, apiKey: apiKey,
-                                                        account: account, grantID: grantID)
+                                                        account: proxyName, grantID: grantID, provider: provider)
                 }
                 proxyAuthRequired = false
                 switch verdict {
@@ -1274,11 +1306,11 @@ final class AppModel {
     }
 
     func fetchClaudeResetsRemote(_ account: String) async -> Result<ClaudeResetStatus, CompanionFailure> {
-        guard self.account(account)?.canManageClaudeResets == true else {
-            return .failure(CompanionFailure("A Claude reset needs a uniquely named Claude subscription."))
+        guard let target = self.account(account), target.canManageProxyResets, target.switchName != nil else {
+            return .failure(CompanionFailure("Reading resets needs a uniquely named TeamClaude subscription."))
         }
         if demo {
-            guard let status = DemoData.resets(now: Date()) else {
+            guard let status = DemoData.resets(now: Date(), provider: target.provider) else {
                 return .failure(CompanionFailure("No demo resets available"))
             }
             claudeResets[account] = status
@@ -1305,7 +1337,8 @@ final class AppModel {
         if let status = claudeResets[account] {
             return .success(status)
         }
-        return .failure(CompanionFailure("Reading Claude resets timed out or was cancelled"))
+        let providerLabel = target.provider == .codex ? "Codex" : "Claude"
+        return .failure(CompanionFailure("Reading \(providerLabel) resets timed out or was cancelled"))
     }
 
     // MARK: - Sign-ins

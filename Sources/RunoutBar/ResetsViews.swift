@@ -95,10 +95,7 @@ struct ResetsCard: View {
                         .monospacedDigit()
                     }
                 }
-                if account.isPooledCodex {
-                    Text("Managed by TeamClaude. Use its Resets panel to spend a credit on this account.")
-                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                } else if account.isDirectCodex {
+                if account.isDirectCodex {
                     codexBody
                 } else if account.ambiguousRoute {
                     Text("TeamClaude needs a unique account name to read or spend a reset here.")
@@ -110,7 +107,9 @@ struct ResetsCard: View {
         }
     }
 
-    // MARK: Claude
+    // MARK: Proxy-managed (Claude & pooled Codex)
+
+    private var upstreamName: String { account.provider == .codex ? "Codex" : "Anthropic" }
 
     @ViewBuilder
     private var claudeBody: some View {
@@ -145,7 +144,7 @@ struct ResetsCard: View {
                         text: "Showing cached resets (\(reason)).\(retry)")
             }
             if status.grants.isEmpty {
-                Callout(symbol: "tray", color: .secondary, text: "Anthropic lists no reset for this account.")
+                Callout(symbol: "tray", color: .secondary, text: "\(upstreamName) lists no reset for this account.")
             }
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(status.grants) { grant in
@@ -177,14 +176,15 @@ struct ResetsCard: View {
             proxyKeyPrompt(hasStatus: status != nil)
         }
         if loading {
-            QueueNote(state: model.queueState(account.id, .read), sending: "Reading resets from Anthropic…",
+            QueueNote(state: model.queueState(account.id, .read), providerName: upstreamName,
+                      sending: "Reading resets from \(upstreamName)…",
                       held: "The read is queued and goes out", stop: "Stop Waiting") {
                 model.cancelClaudeCall(account.id, .read)
             }
         } else if let until = model.rateLimitedUntil(account.id, .read) {
             // No read is waiting, but the last one found the limit: say what a new one will do.
             Callout(symbol: "hourglass", color: .secondary,
-                    text: "Anthropic limits reads on this account until \(Format.time(until)). A read asked for now "
+                    text: "\(upstreamName) limits reads on this account until \(Format.time(until)). A read asked for now "
                         + "waits in the queue until then.")
         }
         if let failure = model.claudeResetsError[account.id], !failure.authRequired, !loading {
@@ -270,7 +270,7 @@ struct ResetsCard: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Text("Clears \(ClaudeResets.limits(grant.clears))" + (grant.isNext ? " · next in line" : ""))
+                Text(grantDetail(grant))
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                 if let blocked {
                     Text(blocked).font(.system(size: 10)).foregroundStyle(Palette.amber)
@@ -290,11 +290,22 @@ struct ResetsCard: View {
         }
     }
 
+    private func grantDetail(_ grant: ClaudeResetGrant) -> String {
+        if grant.kind == .codex && grant.clears.isEmpty {
+            if let label = grant.label, !label.isEmpty {
+                return "\(label) · clears spent Codex limits"
+            }
+            return "Clears spent Codex limits"
+        }
+        return "Clears \(ClaudeResets.limits(grant.clears))" + (grant.isNext ? " · next in line" : "")
+    }
+
     private func kindColor(_ kind: ClaudeResetGrant.Kind) -> Color {
         switch kind {
         case .weekly: return .accentColor
         case .fable: return Color(hex: "#bf5af2")
         case .session: return Color(hex: "#30d1b2")
+        case .codex: return Color(hex: "#0a84ff")
         }
     }
 
@@ -302,7 +313,8 @@ struct ResetsCard: View {
     private var claudeSpendState: some View {
         switch model.resetPhase(for: account.id) {
         case .applying:
-            QueueNote(state: model.queueState(account.id, .spend), sending: "Asking Anthropic to reset…",
+            QueueNote(state: model.queueState(account.id, .spend), providerName: upstreamName,
+                      sending: "Asking \(upstreamName) to reset…",
                       held: "The spend is queued and goes out again, under the same request id,", stop: "Stop Waiting") {
                 model.cancelClaudeCall(account.id, .spend)
             }
@@ -330,11 +342,17 @@ struct ResetsCard: View {
     }
 
     private func claudeConfirmation(_ grant: ClaudeResetGrant) -> String {
-        var text = "This spends one \(grant.kind.title) reset to clear \(ClaudeResets.limits(grant.clears)) on "
-            + "\(model.identity(account.id).label) now. It cannot be undone."
+        let label = model.identity(account.id).label
+        var text: String
+        if account.provider == .codex || grant.kind == .codex {
+            text = "This spends one Codex reset to clear the Codex limits on \(label) now. It cannot be undone."
+        } else {
+            text = "This spends one \(grant.kind.title) reset to clear \(ClaudeResets.limits(grant.clears)) on "
+                + "\(label) now. It cannot be undone."
+        }
         let windows = account.windows.compactMap { window in window.used.map { "\(window.title) \(Format.percent($0))" } }
         if !windows.isEmpty { text += " Used so far: " + windows.joined(separator: ", ") + "." }
-        return text + " The proxy sends the claim to Anthropic and updates the account's limits on its next check."
+        return text + " The proxy sends the claim to \(upstreamName) and updates the account's limits on its next check."
     }
 
     // MARK: Codex
@@ -416,10 +434,11 @@ struct ResetsCard: View {
     }
 }
 
-/// Where a call to Anthropic stands in the queue: on its way, behind another call, or waiting
+/// Where a call to the upstream provider stands in the queue: on its way, behind another call, or waiting
 /// for a rate limit to clear, with the time it goes out and a way to stop waiting.
 struct QueueNote: View {
     var state: APIQueue.State?
+    var providerName: String = "Anthropic"
     /// Shown while the call is on its way.
     var sending: String
     /// The start of the sentence that says when a held call goes out, such as "The read goes out".
@@ -433,7 +452,7 @@ struct QueueNote: View {
             HStack(alignment: .center, spacing: 8) {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Callout(symbol: "hourglass", color: Palette.amber,
-                            text: "Anthropic rate-limited this account. \(held) at \(Format.time(until)), "
+                            text: "\(providerName) rate-limited this account. \(held) at \(Format.time(until)), "
                                 + "in \(Format.countdown(until.timeIntervalSince(context.date))).")
                 }
                 Spacer(minLength: 0)
@@ -442,7 +461,7 @@ struct QueueNote: View {
         case .queued:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("In line behind another call to Anthropic…").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("In line behind another call to \(providerName)…").font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Button("Cancel", action: cancel).buttonStyle(ActionButtonStyle(compact: true)).fixedSize()
             }
@@ -455,9 +474,10 @@ struct QueueNote: View {
     }
 }
 
-/// The queue of calls to Anthropic, in the popover footer: shown only while something is in it.
+/// The queue of calls to an upstream provider, in the popover footer: shown only while something is in it.
 struct QueueBadge: View {
     var queue: APIQueue.Snapshot
+    var providerName: String = "Anthropic"
 
     var body: some View {
         let waiting = queue.entries.filter { $0.state != .sending }.count
@@ -465,13 +485,13 @@ struct QueueBadge: View {
         HStack(spacing: 4) {
             if sending > 0 {
                 Image(systemName: "arrow.up.circle.fill").foregroundStyle(Color.accentColor)
-                Text("Calling Anthropic" + (waiting > 0 ? " · \(waiting) waiting" : ""))
+                Text("Calling \(providerName)" + (waiting > 0 ? " · \(waiting) waiting" : ""))
             } else if let release = queue.nextRelease {
                 Image(systemName: "hourglass").foregroundStyle(Palette.amber)
-                Text("\(waiting) Anthropic call\(waiting == 1 ? "" : "s") waiting · next \(Format.time(release))")
+                Text("\(waiting) \(providerName) call\(waiting == 1 ? "" : "s") waiting · next \(Format.time(release))")
             } else {
                 Image(systemName: "hourglass").foregroundStyle(.secondary)
-                Text("\(waiting) Anthropic call\(waiting == 1 ? "" : "s") in line")
+                Text("\(waiting) \(providerName) call\(waiting == 1 ? "" : "s") in line")
             }
         }
         .lineLimit(1)

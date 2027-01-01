@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import RunoutCore
 
@@ -414,6 +415,140 @@ import Testing
         #expect(restored.contains("model_provider = \"openai\""))
         #expect(restored.contains("model = \"gpt-5.4\""))
         #expect(!restored.contains(key) && !restored.contains("runout_teamclaude"))
+    }
+
+    @Test func disambiguateCodexNamesRenamesOnlyCollidingCodexEntriesAndReloadsProxy() async throws {
+        let server = try await Self.protectedProxy()
+        defer { server.stop() }
+        let home = try Home(port: Int(server.port))
+        defer { home.remove() }
+        let raw = """
+        {
+          "proxy": {"port": \(server.port), "apiKey": "test-operator", "trustLoopback": false},
+          "accounts": [
+            {"provider":"anthropic","type":"oauth","name":"ada@example.com","accessToken":"claude-tok"},
+            {"provider":"anthropic","type":"oauth","name":"ada@example.com (Codex)","accessToken":"taken-tok"},
+            {"provider":"anthropic","type":"oauth","name":"bob@example.com","accessToken":"bob-claude"},
+            {"provider":"codex","type":"oauth","name":"ada@example.com","accountId":"acc-1","accessToken":"codex-1"},
+            {"provider":"codex","type":"oauth","name":"ada@example.com","accountId":"acc-2","accessToken":"codex-2"},
+            {"provider":"codex","type":"oauth","name":"bob@example.com","accountId":"acc-3","accessToken":"codex-3"},
+            {"provider":"codex","type":"oauth","name":"unique@example.com","accountId":"acc-4","accessToken":"codex-4"}
+          ],
+          "routes": [
+            {"name":"claude-route","accounts":["ada@example.com"]},
+            {"name":"codex-route","provider":"codex","accounts":["bob@example.com","unique@example.com"]}
+          ]
+        }
+        """
+        try Data(raw.utf8).write(to: home.proxyFile)
+
+        let file = TeamClaudeClientKey(file: home.proxyFile, port: Int(server.port))
+        #expect(try file.disambiguateCodexNames() == true)
+        #expect(try file.disambiguateCodexNames() == false)
+
+        let updated = try home.proxyData()
+        let accounts = try #require(updated["accounts"]?.array)
+        #expect(accounts[0]["name"]?.string == "ada@example.com")
+        #expect(accounts[0]["accessToken"]?.string == "claude-tok")
+        #expect(accounts[1]["name"]?.string == "ada@example.com (Codex)")
+        #expect(accounts[2]["name"]?.string == "bob@example.com")
+        #expect(accounts[3]["name"]?.string == "ada@example.com (Codex 2)")
+        #expect(accounts[3]["accessToken"]?.string == "codex-1")
+        #expect(accounts[4]["name"]?.string == "ada@example.com (Codex 3)")
+        #expect(accounts[4]["accessToken"]?.string == "codex-2")
+        #expect(accounts[5]["name"]?.string == "bob@example.com (Codex)")
+        #expect(accounts[5]["accessToken"]?.string == "codex-3")
+        #expect(accounts[6]["name"]?.string == "unique@example.com")
+        let routes = try #require(updated["routes"]?.array)
+        #expect(routes[0]["accounts"]?.array?.compactMap(\.string) == ["ada@example.com"])
+        #expect(routes[1]["accounts"]?.array?.compactMap(\.string) == ["bob@example.com (Codex)", "unique@example.com"])
+        let attrs = try FileManager.default.attributesOfItem(atPath: home.proxyFile.path)
+        #expect(attrs[.posixPermissions] as? Int == 0o600)
+
+        // End-to-end disambiguateAccountNames also recovers an already-renamed config by reloading the proxy.
+        var liveClaude = AccountSnapshot(id: "ada@example.com", provider: .claude)
+        liveClaude.ambiguousRoute = true
+        var liveCodex = AccountSnapshot(id: "codex:ada@example.com", provider: .codex)
+        liveCodex.ambiguousRoute = true
+        liveCodex.signIn = SignIn(holder: .teamclaudeCodex, account: "ada@example.com")
+        var proxy = home.proxy(2)
+        proxy.codexSignIns = [
+            SignIn(holder: .teamclaudeCodex, account: "ada@example.com"),
+            SignIn(holder: .teamclaudeCodex, account: "unique@example.com"),
+        ]
+        #expect(CodexRouting.hasCodexNameCollision(accounts: [liveClaude, liveCodex], proxy: proxy))
+        let reloaded = await CodexRouting.disambiguateAccountNames(
+            config: home.config, proxy: proxy, accounts: [liveClaude, liveCodex],
+            automatic: true, environment: home.environment)
+        #expect(reloaded == true)
+        var sawReload = false
+        while let req = await server.nextRequest() {
+            if req.method == "POST", req.path == "/teamclaude/reload", req.headers["x-api-key"] == "test-operator" {
+                sawReload = true
+                break
+            }
+        }
+        #expect(sawReload)
+    }
+
+    @Test func threadProviderSyncMigratesOnlyOpenAIAndRevertsCleanly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-thread-sync-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configPath = dir.appendingPathComponent("config.toml").path
+        let stateDB = dir.appendingPathComponent("state_5.sqlite").path
+        let logsDB = dir.appendingPathComponent("logs_2.sqlite").path
+        let externalDB = dir.appendingPathComponent("external.sqlite").path
+        let symlinkDB = dir.appendingPathComponent("state_9.sqlite").path
+
+        func createDB(_ path: String, rows: [(String, String)]) throws {
+            var db: OpaquePointer?
+            try #require(sqlite3_open(path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            try #require(sqlite3_exec(db, "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL);", nil, nil, nil) == SQLITE_OK)
+            for (id, provider) in rows {
+                try #require(sqlite3_exec(db, "INSERT INTO threads (id, model_provider) VALUES ('\(id)', '\(provider)');", nil, nil, nil) == SQLITE_OK)
+            }
+        }
+
+        func readProviders(_ path: String) throws -> [String: String] {
+            var db: OpaquePointer?
+            try #require(sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            var stmt: OpaquePointer?
+            try #require(sqlite3_prepare_v2(db, "SELECT id, model_provider FROM threads;", -1, &stmt, nil) == SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            var result: [String: String] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let id = sqlite3_column_text(stmt, 0), let provider = sqlite3_column_text(stmt, 1) {
+                    result[String(cString: id)] = String(cString: provider)
+                }
+            }
+            return result
+        }
+
+        try createDB(stateDB, rows: [("t1", "openai"), ("t2", "openrouter"), ("t3", "runout_teamclaude")])
+        try createDB(logsDB, rows: [("log1", "openai")])
+        try createDB(externalDB, rows: [("ext1", "openai")])
+        try FileManager.default.createSymbolicLink(atPath: symlinkDB, withDestinationPath: externalDB)
+
+        // Enabling pooling migrates only openai -> runout_teamclaude in regular state_*.sqlite files.
+        let enabled = CodexThreadProviderSync.migrate(
+            codexConfigFile: configPath, from: "openai", to: CodexProviderSettings.providerID)
+        #expect(enabled == 1)
+        #expect(CodexThreadProviderSync.migrate(
+            codexConfigFile: configPath, from: "openai", to: CodexProviderSettings.providerID) == 0)
+        #expect(try readProviders(stateDB) == ["t1": "runout_teamclaude", "t2": "openrouter", "t3": "runout_teamclaude"])
+        #expect(try readProviders(logsDB) == ["log1": "openai"])
+        #expect(try readProviders(externalDB) == ["ext1": "openai"])
+
+        // Disabling pooling reverts all runout_teamclaude threads back to openai, leaving custom providers intact.
+        let reverted = CodexThreadProviderSync.migrate(
+            codexConfigFile: configPath, from: CodexProviderSettings.providerID, to: "openai")
+        #expect(reverted == 2)
+        #expect(try readProviders(stateDB) == ["t1": "openai", "t2": "openrouter", "t3": "openai"])
+        #expect(try readProviders(externalDB) == ["ext1": "openai"])
     }
 
     private static func protectedProxy() async throws -> TeamClaudePoolTests.StubServer {
