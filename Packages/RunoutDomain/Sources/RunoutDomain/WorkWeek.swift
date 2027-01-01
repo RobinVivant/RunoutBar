@@ -1,7 +1,7 @@
 import Foundation
 
-/// The days and hours of work. Pool usage is measured and projected over this time only, so
-/// nights and weekends neither dilute the pace nor burn capacity in the projection.
+/// The days and hours of work. Pool usage inside and outside them is measured and projected apart, so
+/// nights and weekends never dilute or inflate the work pace, and burn only what they were seen to burn.
 ///
 /// In config.json: `{"days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "start": "09:00", "end": "19:00"}`.
 public struct WorkWeek: Sendable, Hashable {
@@ -32,6 +32,33 @@ public struct WorkWeek: Sendable, Hashable {
 
     private func days(from date: Date, step: Int, calendar: Calendar) -> some Sequence<Date> {
         sequence(first: calendar.startOfDay(for: date)) { calendar.date(byAdding: .day, value: step, to: $0) }
+    }
+
+    /// A stretch of time that is all work or all off hours.
+    struct Segment {
+        var start: Date
+        var end: Date
+        var isWork: Bool
+    }
+
+    /// The time between two instants, cut wherever work starts or ends.
+    func segments(from: Date, to: Date, calendar: Calendar) -> [Segment] {
+        guard to > from else { return [] }
+        var result: [Segment] = []
+        var cursor = from
+        for day in days(from: from, step: 1, calendar: calendar) {
+            guard day < to else { break }
+            guard let shift = shift(on: day, calendar: calendar), shift.end > cursor, shift.start < to else { continue }
+            if shift.start > cursor {
+                result.append(Segment(start: cursor, end: shift.start, isWork: false))
+                cursor = shift.start
+            }
+            let end = min(shift.end, to)
+            result.append(Segment(start: cursor, end: end, isWork: true))
+            cursor = end
+        }
+        if cursor < to { result.append(Segment(start: cursor, end: to, isWork: false)) }
+        return result
     }
 
     /// Work time between two instants.

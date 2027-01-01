@@ -243,7 +243,7 @@ struct RunwayCard: View {
                 if outNow, bottleneckFallback {
                     Pill(text: "paid fallback", color: Palette.amber)
                 } else {
-                    Pill(text: "\(global.shortCount) critical", color: Palette.red)
+                    Pill(text: "\(global.criticalCount) critical", color: Palette.red)
                 }
             case .short:
                 Pill(text: "\(global.shortCount) short", color: Palette.amber)
@@ -372,6 +372,9 @@ struct RunwayCard: View {
             if let r = entry.runOut {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3.5) {
                     row("Pace", paceText(r, unit: unit))
+                    if r.ratePerOffHour >= 0.05 {
+                        row("Off hours", String(format: "%.1f %@/h at night and weekends", r.ratePerOffHour, unit))
+                    }
                     if let budget = r.budgetPerWorkHour {
                         row("Budget", budgetText(budget, unit: unit, target: r.target))
                     }
@@ -542,7 +545,8 @@ struct AccountRow: View {
                             Pill(text: signInPill(signIn), color: signIn.stage(at: model.now).color, symbol: "key.fill")
                         }
                         Spacer(minLength: 0)
-                        Text(subtitle(stale: stale)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(datedSubtitle(stale: stale)).font(.system(size: 10)).foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     if account.isApiKey {
                         let creditPct = account.credit?.usedPercent
@@ -550,7 +554,9 @@ struct AccountRow: View {
                             : (creditPct ?? 0) >= 85 ? Palette.amber : Color(hex: identity.color)
                         SegmentBar(used: creditPct.map { min(100, max(0, $0)) }, even: nil, color: creditColor)
                     } else {
-                        SegmentBar(used: stale ? nil : weekly?.used.map { min(100, $0) },
+                        // A stale row keeps its last figures in grey: they are dated, not lost.
+                        SegmentBar(used: weekly.flatMap { stale && !$0.isCurrent(at: model.now) ? nil : $0.used }
+                                       .map { min(100, $0) },
                                    even: weekly.flatMap { $0.elapsed(at: model.now) }.map { $0 * 100 },
                                    color: stale ? Color.secondary : barColor(weekly, identity, threshold: weeklyThreshold))
                         if let fiveHour, !stale {
@@ -577,7 +583,7 @@ struct AccountRow: View {
                     .frame(width: 54, alignment: .trailing)
                 } else {
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(stale ? "—" : Format.percent(account.peak))
+                        Text(Format.percent(stale ? account.lastKnownPeak(at: model.now) : account.peak))
                             .font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit()
                             .foregroundStyle(stale ? .secondary : peakColor(threshold: threshold))
                         // The reset of the window the figure above is for, which is not always the weekly one.
@@ -651,6 +657,13 @@ struct AccountRow: View {
         case .high: return Palette.amber
         default: return Color(hex: identity.color)
         }
+    }
+
+    /// The subtitle, led by the time of a reading that is still used but no longer recent.
+    private func datedSubtitle(stale: Bool) -> String {
+        let text = subtitle(stale: stale)
+        guard !account.isApiKey, account.isAged(at: model.now), let fetched = account.fetchedAt else { return text }
+        return "as of \(Format.time(fetched)) · \(text)"
     }
 
     private func subtitle(stale: Bool) -> String {

@@ -260,6 +260,41 @@ private func ms(_ date: Date) -> Double { date.timeIntervalSince1970 * 1000 }
         #expect(!account.isStale(at: now))
     }
 
+    @Test func aRateLimitedUsageCheckKeepsTheLastReadingForHalfADay() throws {
+        func account(_ error: String?, minutesAgo: Double) throws -> AccountSnapshot {
+            let seen = Int(now.addingTimeInterval(-minutesAgo * 60).timeIntervalSince1970 * 1000)
+            let reset = Int(now.addingTimeInterval(86_400).timeIntervalSince1970 * 1000)
+            let probe = error.map { #""status":"error","error":"\#($0)""# } ?? #""status":"running""#
+            let json = """
+            {"accounts": [{"name": "a", "provider": "anthropic", "type": "oauth",
+              "quota": {"sessionWindowStated": false, "unified7d": 0.4, "unified7dReset": \(reset), "unified7dSeenAt": \(seen)}}],
+             "probe": {"enabled": true, "intervalSeconds": 120, "accounts": [{"name": "a", \(probe)}]}}
+            """
+            return try #require(try TeamClaudeStatus.parse(Data(json.utf8), config: AppConfig()).accounts.first)
+        }
+        let limited = "HTTP 429: Rate limited. Please try again later."
+        let recent = try account(limited, minutesAgo: 4)
+        #expect(!recent.isStale(at: now) && !recent.isAged(at: now))
+        let held = try account(limited, minutesAgo: 11 * 60)
+        #expect(!held.isStale(at: now) && held.isAged(at: now))
+        #expect(held.tier(at: now) == .ok)
+        // Not for ever, and not when the check fails for another reason.
+        #expect(try account(limited, minutesAgo: 13 * 60).isStale(at: now))
+        #expect(try account("HTTP 401: Unauthorized", minutesAgo: 50).isStale(at: now))
+        #expect(try account(nil, minutesAgo: 50).isStale(at: now))
+    }
+
+    @Test func aStaleAccountKeepsItsLastFiguresUntilTheirReset() {
+        var account = AccountSnapshot(id: "a", provider: .claude)
+        account.fetchedAt = now.addingTimeInterval(-7200)
+        account.windows = [weekly(used: 40, resetIn: 3600),
+                           LimitWindow(id: "5h", title: "5-hour", used: 98, resetsAt: now.addingTimeInterval(-60),
+                                       duration: 18_000)]
+        #expect(account.isStale(at: now) && !account.isAged(at: now))
+        #expect(account.lastKnownPeak(at: now) == 40)
+        #expect(account.lastKnownPeak(at: now.addingTimeInterval(3700)) == nil)
+    }
+
     @Test func tiersFollowPeakWindow() {
         var account = AccountSnapshot(id: "a", provider: .claude)
         account.fetchedAt = now
@@ -426,6 +461,38 @@ private func ms(_ date: Date) -> Double { date.timeIntervalSince1970 * 1000 }
         let history = History(accounts: ["openai": samples])
         let burned = history.burned(account: "openai", window: "7d", over: 7200, current: 11, now: now)
         #expect(burned == 23)  // 12 + 5 + (11 - 5)
+    }
+
+    @Test func aReadingThatFlapsAroundAResetCountsOnce() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        func sample(_ minutesAgo: Double, _ used: Double, _ window: String = "7d") -> Sample {
+            Sample(time: now.addingTimeInterval(-minutesAgo * 60), values: [window: used])
+        }
+        let flapping = [sample(60, 80), sample(50, 83), sample(46, 0), sample(44, 83), sample(42, 84), sample(38, 0)]
+        var account = AccountSnapshot(id: "a", provider: .codex)
+        var history = History()
+        for reading in flapping {
+            account.fetchedAt = reading.time
+            account.windows = [LimitWindow(id: "7d", title: "Weekly", used: reading.values["7d"], resetsAt: nil,
+                                           duration: 7 * 86_400)]
+            history.record([account], now: reading.time)
+        }
+        #expect(history.samples("a").compactMap { $0.values["7d"] } == [80, 83, 83, 84, 0])
+        #expect(history.burned(account: "a", window: "7d", over: 7200, current: 6, now: now) == 10)
+
+        // A history saved with the blip in it is put right when it is read.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try History(accounts: ["a": flapping]).save(to: file)
+        #expect(History.load(from: file)?.samples("a").count == 5)
+
+        // A session window can empty and refill that fast, and a slow return is a new week's use.
+        for samples in [[sample(50, 40, "5h"), sample(45, 0, "5h"), sample(25, 40, "5h")],
+                        [sample(90, 40), sample(85, 0), sample(5, 40)]] {
+            var merged = History()
+            merged.merge(History(accounts: ["a": samples]))
+            #expect(merged.samples("a").count == 3)
+        }
     }
 }
 

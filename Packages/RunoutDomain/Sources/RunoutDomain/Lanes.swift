@@ -147,7 +147,9 @@ public struct GlobalRunOut: Sendable, Hashable {
     public var lanes: [LaneRunOut]
     public var target: Date?
     public var bottleneck: LaneRunOut?
+    /// Lanes that run out before the target, the critical ones included.
     public var shortCount: Int
+    public var criticalCount: Int { lanes.count { $0.runOut?.state == .critical } }
     public var state: PoolRunOut.State
 
     public init(lanes: [LaneRunOut], target: Date?, bottleneck: LaneRunOut?,

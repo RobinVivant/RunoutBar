@@ -6,6 +6,7 @@ import Foundation
 /// (TeamClaude's switch threshold for pooled Claude accounts, 100% for direct CLIs).
 /// Usage counts in percentage points of an account. Pace prefers recency over the last two
 /// workdays so mid-week model switches reflect promptly without oscillating on single prompts.
+/// Nights and weekends have a pace of their own, which is zero for a lane that rests then.
 public struct PoolRunOut: Sendable, Hashable {
     public enum State: String, Codable, Sendable, Comparable {
         /// No measurable burn in the pace window and not exhausted.
@@ -41,9 +42,12 @@ public struct PoolRunOut: Sendable, Hashable {
     public var target: Date
     /// Points of the lane used per work hour.
     public var ratePerWorkHour: Double
+    /// Points of the lane used per hour outside work, at night and at the weekend.
+    public var ratePerOffHour: Double
     /// Work time the pace was measured over.
     public var measuredOver: TimeInterval
-    /// The highest pace that still lasts until the target; nil when the lane is out now.
+    /// The highest work pace that still lasts until the target, with off hours burning in the same
+    /// proportion to it as now; nil when the lane is out now.
     public var budgetPerWorkHour: Double?
     public var state: State
     public var paceBasis: PaceBasis
@@ -68,10 +72,11 @@ public struct PoolRunOut: Sendable, Hashable {
 
     public init(at: Date?, target: Date, ratePerWorkHour: Double, measuredOver: TimeInterval,
                 budgetPerWorkHour: Double?, state: State, paceBasis: PaceBasis = .twoWorkdays,
-                quietToday: Bool = false) {
+                quietToday: Bool = false, ratePerOffHour: Double = 0) {
         self.at = at
         self.target = target
         self.ratePerWorkHour = ratePerWorkHour
+        self.ratePerOffHour = ratePerOffHour
         self.measuredOver = measuredOver
         self.budgetPerWorkHour = budgetPerWorkHour
         self.state = state
@@ -127,15 +132,18 @@ public struct PoolRunOut: Sendable, Hashable {
                               reset: reset, duration: duration, untouched: untouched))
         }
 
-        let budget = budget(slots, now: now, target: target, week: week, calendar: calendar)
+        let horizon = target.addingTimeInterval(7 * 86_400)
+        let ahead = week.segments(from: now, to: horizon, calendar: calendar)
         if let result = pace(slots, history: history, now: now, week: week, calendar: calendar) {
+            let budget = budget(slots, rate: result.rate, offRate: result.offRate, now: now, target: target,
+                                ahead: ahead)
             if !slots.allSatisfy({ $0.used >= $0.threshold }) && result.rate < 0.05 && result.totalUsed < 0.5 {
                 return PoolRunOut(at: nil, target: target, ratePerWorkHour: 0, measuredOver: result.measured,
                                   budgetPerWorkHour: budget, state: .idle, paceBasis: result.basis,
                                   quietToday: result.quietToday)
             }
-            let horizon = target.addingTimeInterval(7 * 86_400)
-            let at = project(slots, rate: result.rate, now: now, horizon: horizon, week: week, calendar: calendar)
+            let at = project(slots, rate: result.rate, offRate: result.offRate, now: now, horizon: horizon,
+                             ahead: ahead)
             let state: State
             if let at, at < target {
                 state = at <= now || calendar.isDate(at, inSameDayAs: now) ? .critical : .short
@@ -144,11 +152,12 @@ public struct PoolRunOut: Sendable, Hashable {
             }
             return PoolRunOut(at: at, target: target, ratePerWorkHour: result.rate, measuredOver: result.measured,
                               budgetPerWorkHour: budget, state: state, paceBasis: result.basis,
-                              quietToday: result.quietToday)
+                              quietToday: result.quietToday, ratePerOffHour: result.offRate)
         }
 
         // An untouched lane ("starts on first use") is known idle even before 2 work hours of history accumulate.
         if slots.allSatisfy(\.untouched) {
+            let budget = budget(slots, rate: 0, offRate: 0, now: now, target: target, ahead: ahead)
             return PoolRunOut(at: nil, target: target, ratePerWorkHour: 0, measuredOver: 0,
                               budgetPerWorkHour: budget, state: .idle, paceBasis: .twoWorkdays, quietToday: false)
         }
@@ -156,15 +165,17 @@ public struct PoolRunOut: Sendable, Hashable {
     }
 
     struct PaceResult {
+        /// Points per work hour, and per hour outside work.
         var rate: Double
+        var offRate: Double
         var measured: TimeInterval
         var totalUsed: Double
         var basis: PaceBasis
         var quietToday: Bool
     }
 
-    /// Points per work hour across the slots' windows over the last `paceWorkdays`.
-    /// When at least `minimumMeasured` work hours exist both today and prior to today, blends
+    /// Points per hour across the slots' windows over the last `paceWorkdays`, inside and outside work hours.
+    /// When at least `minimumMeasured` work hours exist both today and prior to today, the work pace blends
     /// today's rate (65%) with prior workday rate (35%), or uses today's rate alone for a freshly
     /// activated lane that was flat in the prior workday.
     static func pace(_ slots: [Slot], history: History, now: Date, week: WorkWeek,
@@ -172,13 +183,13 @@ public struct PoolRunOut: Sendable, Hashable {
         let since = week.date(subtractingWork: paceWorkdays * week.hoursPerDay * 3600, from: now, calendar: calendar,
                               limit: now.addingTimeInterval(-History.retention))
         let todayStart = calendar.startOfDay(for: now)
-        let todayWork = week.workTime(from: todayStart, to: now, calendar: calendar)
-        let prevShiftEnd = week.previousWorkdayEnd(before: now, calendar: calendar)
+        let shifts = week.segments(from: since, to: now, calendar: calendar).filter(\.isWork)
+        func work(_ from: Date, _ to: Date) -> TimeInterval {
+            shifts.reduce(0) { $0 + max(0, min($1.end, to).timeIntervalSince(max($1.start, from))) }
+        }
 
         var earliest: Date?
-        var totalUsed = 0.0
-        var usedBefore = 0.0
-        var usedRecent = 0.0
+        var usedBefore = 0.0, usedToday = 0.0, usedOff = 0.0
 
         for slot in slots {
             var points = history.samples(slot.account)
@@ -190,7 +201,7 @@ public struct PoolRunOut: Sendable, Hashable {
             // Readings wobble by a point around a rounding edge (50, 49, 50), so usage is the rise of the
             // highest value seen. A larger drop is a reset: the window started again from zero.
             var level = points[0].value
-            for point in points.dropFirst() {
+            for (previous, point) in zip(points, points.dropFirst()) {
                 var delta = 0.0
                 if point.value > level {
                     delta = point.value - level
@@ -199,72 +210,83 @@ public struct PoolRunOut: Sendable, Hashable {
                     delta = point.value
                     level = point.value
                 }
-                guard delta > 0 else { continue }
-                totalUsed += delta
-                if let split = prevShiftEnd {
-                    if point.time <= split {
-                        usedBefore += delta
-                    } else {
-                        usedRecent += delta
-                    }
-                }
+                let span = point.time.timeIntervalSince(previous.time)
+                guard delta > 0, span > 0 else { continue }
+                // Readings can be hours apart, so a rise is spread over the time since the one before it.
+                let inWork = work(previous.time, point.time)
+                let inToday = point.time > todayStart ? work(max(previous.time, todayStart), point.time) : 0
+                usedToday += delta * inToday / span
+                usedBefore += delta * (inWork - inToday) / span
+                usedOff += delta * (span - inWork) / span
             }
         }
         guard let earliest else { return nil }
-        let totalMeasured = week.workTime(from: earliest, to: now, calendar: calendar)
-        guard totalMeasured >= minimumMeasured else { return nil }
+        let totalWork = work(earliest, now)
+        guard totalWork >= minimumMeasured else { return nil }
 
-        let priorWork = prevShiftEnd.map { week.workTime(from: earliest, to: $0, calendar: calendar) } ?? 0
+        let offTime = now.timeIntervalSince(earliest) - totalWork
+        let offRate = offTime >= minimumMeasured ? usedOff / (offTime / 3600) : 0
+        let totalUsed = usedBefore + usedToday + usedOff
+        let todayWork = work(todayStart, now)
+        let priorWork = totalWork - work(max(earliest, todayStart), now)
         if todayWork >= minimumMeasured, priorWork >= minimumMeasured {
             let priorRate = usedBefore / (priorWork / 3600)
-            let recentRate = usedRecent / (todayWork / 3600)
-            if usedBefore < 1.0 && usedRecent >= 2.0 {
-                return PaceResult(rate: recentRate, measured: todayWork, totalUsed: usedRecent,
+            let recentRate = usedToday / (todayWork / 3600)
+            if usedBefore < 1.0 && usedToday >= 2.0 {
+                return PaceResult(rate: recentRate, offRate: offRate, measured: todayWork, totalUsed: totalUsed,
                                   basis: .activeToday, quietToday: false)
             }
             let weighted = 0.65 * recentRate + 0.35 * priorRate
-            let quiet = usedBefore >= 1.0 && usedRecent < 0.5 && todayWork >= 4 * 3600
-            return PaceResult(rate: weighted, measured: totalMeasured, totalUsed: totalUsed,
+            let quiet = usedBefore >= 1.0 && usedToday < 0.5 && todayWork >= 4 * 3600
+            return PaceResult(rate: weighted, offRate: offRate, measured: totalWork, totalUsed: totalUsed,
                               basis: .recencyWeighted, quietToday: quiet)
         }
-        return PaceResult(rate: totalUsed / (totalMeasured / 3600), measured: totalMeasured,
+        return PaceResult(rate: (usedBefore + usedToday) / (totalWork / 3600), offRate: offRate, measured: totalWork,
                           totalUsed: totalUsed, basis: .twoWorkdays, quietToday: false)
     }
 
-    /// When every slot reaches its threshold at `rate` points per work hour, or nil if not by `horizon`.
-    static func project(_ slots: [Slot], rate: Double, now: Date, horizon: Date, week: WorkWeek,
-                        calendar: Calendar) -> Date? {
+    /// When every slot reaches its threshold at these points per hour, or nil if not by `horizon`.
+    /// `ahead` is the time from `now` cut into work and off hours, at least up to `horizon`.
+    static func project(_ slots: [Slot], rate: Double, offRate: Double, now: Date, horizon: Date,
+                        ahead: [WorkWeek.Segment]) -> Date? {
         var slots = slots
         var time = now
-        while true {
-            if slots.allSatisfy({ $0.used >= $0.threshold }) { return time }
-            guard time < horizon, let nextReset = slots.map(\.reset).min() else { return nil }
-            let until = min(nextReset, horizon)
-            // Drain the open account whose week ends first, so the least capacity expires unused.
-            let open = slots.indices.filter { slots[$0].used < slots[$0].threshold }
-            if rate > 0, let index = open.min(by: { slots[$0].reset < slots[$1].reset }) {
-                let needed = (slots[index].threshold - slots[index].used) / rate * 3600
-                if let full = week.date(addingWork: needed, to: time, calendar: calendar, limit: until) {
-                    slots[index].used = slots[index].threshold
-                    time = full
-                    continue
+        func isOut() -> Bool { slots.allSatisfy { $0.used >= $0.threshold } }
+        for segment in ahead where segment.start < horizon {
+            let end = min(segment.end, horizon)
+            let perSecond = (segment.isWork ? rate : offRate) / 3600
+            while time < end {
+                if isOut() { return time }
+                let until = min(slots.map(\.reset).min() ?? end, end)
+                // Drain the open account whose week ends first, so the least capacity expires unused.
+                let open = slots.indices.filter { slots[$0].used < slots[$0].threshold }
+                if perSecond > 0, let index = open.min(by: { slots[$0].reset < slots[$1].reset }) {
+                    let full = time.addingTimeInterval((slots[index].threshold - slots[index].used) / perSecond)
+                    if full <= until {
+                        slots[index].used = slots[index].threshold
+                        time = full
+                        continue
+                    }
+                    slots[index].used += until.timeIntervalSince(time) * perSecond
                 }
-                slots[index].used += week.workTime(from: time, to: until, calendar: calendar) / 3600 * rate
-            }
-            time = until
-            for index in slots.indices where slots[index].reset <= time {
-                slots[index].used = 0
-                slots[index].reset.addTimeInterval(slots[index].duration)
+                time = until
+                for index in slots.indices where slots[index].reset <= time {
+                    slots[index].used = 0
+                    slots[index].reset.addTimeInterval(slots[index].duration)
+                }
             }
         }
+        return isOut() ? time : nil
     }
 
-    /// The highest rate whose projection still reaches the target, by bisection.
-    static func budget(_ slots: [Slot], now: Date, target: Date, week: WorkWeek,
-                       calendar: Calendar) -> Double? {
+    /// The highest work pace whose projection still reaches the target, by bisection. Off hours scale
+    /// with it, so the pace ratio says how far the whole burn is from one that lasts.
+    static func budget(_ slots: [Slot], rate: Double, offRate: Double, now: Date, target: Date,
+                       ahead: [WorkWeek.Segment]) -> Double? {
+        let offShare = rate > 0 ? offRate / rate : 0
         func lasts(_ rate: Double) -> Bool {
-            project(slots, rate: rate, now: now, horizon: target, week: week,
-                    calendar: calendar).map { $0 >= target } ?? true
+            project(slots, rate: rate, offRate: rate * offShare, now: now, horizon: target, ahead: ahead)
+                .map { $0 >= target } ?? true
         }
         guard lasts(1e-9) else { return nil }
         var low = 0.0, high = 1.0

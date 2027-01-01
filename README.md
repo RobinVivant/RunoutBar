@@ -125,7 +125,7 @@ swift run RunoutBar --demo
   or a single bar per capacity lane in **Per lane (compact)** mode. Bars turn orange at 90% or while
   serving on paid extra usage, red at the account's limit (`98%` by default for pooled Claude and Codex
   accounts, honoring per-account/per-window switch thresholds, and `100%` for direct Codex and
-  Google AI CLIs), and grey when stale. A dot marks the route in each pool.
+  Google AI CLIs), and grey at the last known level when stale. A dot marks the route in each pool.
   A warning triangle means a source or sign-in needs attention. Beside the
   bars, **Menu bar run-out** shows active extra-usage spend (`Cl $18` / `Cl paid`) when billing, the
   earliest active lane projected to run short (such as `G Wed 09:33`), or a green `✓` when every
@@ -230,9 +230,9 @@ iOS/scripts/install.sh
 ## How it works
 
 - **Work-week runway**: projects when each capacity lane reaches its limit (`98%` switch threshold
-  for pooled Claude and Codex accounts, `100%` for direct Codex and Google AI buckets) over work hours
-  only, using recency-weighted pace over the last two workdays so mid-week switches between models
-  show promptly. See [docs/pool-run-out.md](docs/pool-run-out.md).
+  for pooled Claude and Codex accounts, `100%` for direct Codex and Google AI buckets), using
+  recency-weighted pace over the last two workdays so mid-week switches between models show
+  promptly. Nights and weekends count at the pace measured then. See [docs/pool-run-out.md](docs/pool-run-out.md).
 - **Extra usage & API credits**: when a Claude subscription has Anthropic extra usage (overage or
   an org credit pool) enabled, Runout Bar surfaces whether TeamClaude is allowed to fall back to it,
   whether it is actively billing, and month-to-date spend against any local `maxSpend` or seat cap
