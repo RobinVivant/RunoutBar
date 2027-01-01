@@ -163,7 +163,19 @@ public enum Alerts {
             let exhausted = claudeTiers.allSatisfy { $0 == .full }
             if !first, exhausted, !state.exhausted {
                 let fallbacks = claudeSubs.filter(\.hasPaidFallback).map { label($0.id) }
-                if fallbacks.isEmpty {
+                let pool = CapacityLane.build(accounts: claudeSubs, proxyThreshold: threshold) { $0.id }.first
+                let reserve = proxyUp ? pool?.reserve(at: now) : nil
+                if let reserve, reserve.kind == .includedQuota {
+                    notices.append(Notice(title: "Claude nearly spent",
+                                          body: "Every account is past its switch threshold; \(label(reserve.account.id)) "
+                                              + "still has included quota.",
+                                          category: .poolExhausted, interruption: .active))
+                } else if let reserve, reserve.kind == .unreadCredits {
+                    notices.append(Notice(title: "Included Claude quota spent",
+                                          body: "TeamClaude tries the credits of \(label(reserve.account.id)) next; "
+                                              + "it has not read them yet.",
+                                          category: .poolExhausted, interruption: .timeSensitive))
+                } else if fallbacks.isEmpty {
                     notices.append(Notice(title: "No Claude capacity left",
                                           body: "Every Claude account is past its limit.",
                                           category: .poolExhausted, interruption: .timeSensitive))
@@ -243,7 +255,10 @@ public enum Alerts {
                     capped.remove(account.id)
                 }
 
-                if nowOutOfCredits {
+                if nowOutOfCredits, account.extraUsageInfo?.billingUnavailable != true,
+                   account.extraUsageInfo?.isAged(at: now) == true {
+                    // An old answer is not news, and does not end an announced state either.
+                } else if nowOutOfCredits {
                     outOfCredits.insert(account.id)
                     if !first, hadCreditsBaseline, !wasOutOfCredits {
                         let billingErr = account.extraUsageInfo?.billingUnavailable == true
@@ -374,6 +389,11 @@ public enum Alerts {
         for entry in global.lanes {
             guard let newState = entry.runOut?.state else {
                 if let prev = state.runwayStates?[entry.id] { nextStates[entry.id] = prev }
+                continue
+            }
+            // A spent pool with a reserve is not out. It is announced if the reserve ends while it is still spent.
+            if newState == .critical, let at = entry.runOut?.at, at <= now, entry.lane.reserve(at: now) != nil {
+                nextStates[entry.id] = state.runwayStates?[entry.id] ?? .short
                 continue
             }
             nextStates[entry.id] = newState

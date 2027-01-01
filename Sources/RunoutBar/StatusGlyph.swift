@@ -128,14 +128,14 @@ extension AppModel {
                     let routedIdentity = routedAccount.map { identity($0.id) }
                     let allExhausted = lane?.isExhausted(at: now) == true
                     let anyBilling = lane?.billingAccounts.contains { isLiveBilling($0) } ?? false
-                    let anyPaidFallback = lane?.paidFallbackAccounts.contains { isLivePaidFallback($0) } ?? false
+                    let hasReserve = proxy.up && lane?.reserve(at: now) != nil
                     let weeklyUsed = lane?.weeklyUsed(at: now)
                     let fraction = allExhausted ? 1.0 : weeklyUsed.map { $0 / 100 }
                     let runOutState = lane.flatMap { runOutByID[$0.id]?.runOut?.state }
                     let color: NSColor
                     if weeklyUsed == nil {
                         color = .tertiaryLabelColor
-                    } else if anyBilling || (allExhausted && anyPaidFallback) {
+                    } else if anyBilling || hasReserve {
                         color = .systemOrange
                     } else if allExhausted || runOutState == .critical {
                         color = .systemRed
@@ -186,14 +186,17 @@ extension AppModel {
             break
         case .claudeOnly:
             if let runOut {
-                title.append(NSAttributedString(string: " " + runOutLabel(runOut),
-                                                attributes: [.font: font, .foregroundColor: runOut.state.nsColor]))
+                title.append(NSAttributedString(string: " " + runOutLabel(runOut, in: lanes.first { $0.provider == .claude }),
+                                                attributes: [.font: font, .foregroundColor: reserve == nil
+                                                    ? runOut.state.nsColor : .systemOrange]))
             }
         case .earliest:
             if let bottleneck = globalRunOut.bottleneck, let runOut = bottleneck.runOut {
-                let text = " \(shortTag(for: bottleneck.lane)) \(runOutLabel(runOut))"
+                let text = " \(shortTag(for: bottleneck.lane)) \(runOutLabel(runOut, in: bottleneck.lane))"
+                let hasReserve = proxy.up && bottleneck.lane.reserve(at: now) != nil
                 title.append(NSAttributedString(string: text,
-                                                attributes: [.font: font, .foregroundColor: runOut.state.nsColor]))
+                                                attributes: [.font: font, .foregroundColor: hasReserve
+                                                    ? .systemOrange : runOut.state.nsColor]))
             } else if globalRunOut.state == .lasts {
                 title.append(NSAttributedString(string: " ✓",
                                                 attributes: [.font: font, .foregroundColor: NSColor.systemGreen]))
@@ -203,19 +206,34 @@ extension AppModel {
     }
 
     /// "Thu 15:40", "out", or a check mark when the lane lasts well past the target.
-    func runOutLabel(_ runOut: PoolRunOut) -> String {
-        if let at = runOut.at, at <= now { return "out" }
+    func runOutLabel(_ runOut: PoolRunOut, in lane: CapacityLane?) -> String {
+        if let at = runOut.at, at <= now {
+            switch proxy.up ? lane?.reserve(at: now)?.kind : nil {
+            case .billing, .credits: return "credits"
+            case .unreadCredits: return "credits?"
+            case .includedQuota: return "low"
+            case nil: return "out"
+            }
+        }
         return runOut.shownDate(now: now).map(Format.dayTime) ?? "✓"
     }
 
     /// A lane's state for tooltips. A spent pool is not out while credits carry it.
     func laneSentence(_ lane: CapacityLane, _ runOut: PoolRunOut) -> String {
         let title = lane.kind.isPooled ? "\(lane.title) pool" : lane.title
-        guard proxy.up, let account = lane.creditsAccount(at: now), let xu = account.extraUsageInfo else {
-            return runOutSentence(runOut, laneTitle: title)
+        let sentence = runOutSentence(runOut, laneTitle: title)
+        guard proxy.up, let reserve = lane.reserve(at: now), let xu = reserve.account.extraUsageInfo else { return sentence }
+        let name = identity(reserve.account.id).label
+        switch reserve.kind {
+        case .billing:
+            let use = "running on the credits of \(name) (\(xu.spendText(at: now)))"
+            // One account can bill while another still has included quota.
+            return lane.isExhausted(at: now) ? "\(title): included quota spent, \(use)" : "\(title): \(use). \(sentence)"
+        case .credits: return "\(title): included quota spent, credits ready on \(name) (\(xu.spendText(at: now)))"
+        case .unreadCredits:
+            return "\(title): included quota spent. TeamClaude tries the credits of \(name) next and has not read them yet"
+        case .includedQuota: return "\(title): past its switch thresholds, \(name) still has included quota"
         }
-        let verb = xu.state == .billing ? "running on the credits of" : "credits ready on"
-        return "\(title): included quota spent, \(verb) \(identity(account.id).label) (\(xu.spendText(at: now)))"
     }
 
     /// One line on a lane's work-week run-out, for tooltips.

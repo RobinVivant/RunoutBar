@@ -773,7 +773,13 @@ final class AppModel {
         isLive(account) && account.hasPaidFallback
     }
 
-    /// The account whose paid credits carry the Claude pool past its included quota, if any.
+    /// What keeps the Claude pool going past its limits, if anything.
+    var reserve: (kind: CapacityLane.Reserve, account: AccountSnapshot)? {
+        guard proxy.up else { return nil }
+        return lanes.first { $0.provider == .claude }?.reserve(at: now)
+    }
+
+    /// The account whose paid credits carry the Claude pool, now or from the next request on.
     var creditsAccount: AccountSnapshot? {
         guard proxy.up else { return nil }
         return lanes.first { $0.provider == .claude }?.creditsAccount(at: now)

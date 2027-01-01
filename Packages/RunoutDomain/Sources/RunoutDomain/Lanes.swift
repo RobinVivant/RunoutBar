@@ -117,26 +117,51 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
         accounts.filter(\.hasPaidFallback)
     }
 
-    /// The account whose paid credits carry this lane: the one billing now, or once every account is at its
-    /// limit, the one that serves the next request on credits. Nil while included quota is left or none can.
+    /// What keeps a pool going once its accounts have reached their switch thresholds.
+    public enum Reserve: Sendable, Hashable {
+        /// Serving on paid credits now. This can start before every account is at its limit.
+        case billing
+        /// The next request goes on paid credits.
+        case credits
+        /// TeamClaude tries paid credits next, without having read whether there are any.
+        case unreadCredits
+        /// An account past its switch threshold still has included quota, which TeamClaude uses up first.
+        case includedQuota
+    }
+
+    /// The reserve TeamClaude draws on, by its own word on each account (`onExtraUsage`, `fallbackTier`);
+    /// nil while an account is below its limit and none bills, or when nothing is left.
+    public func reserve(at now: Date) -> (kind: Reserve, account: AccountSnapshot)? {
+        let fresh = accounts.filter { !$0.isStale(at: now) }
+        if let account = fresh.first(where: \.isBillingExtraUsage) { return (.billing, account) }
+        guard isExhausted(at: now) else { return nil }
+        if let account = fresh.first(where: { $0.extraUsageInfo?.fallbackTier == "free" }) {
+            return (.includedQuota, account)
+        }
+        let paid = fresh.filter { $0.extraUsageInfo?.fallbackTier == "paid" }
+        if let account = paid.first(where: \.hasPaidFallback) { return (.credits, account) }
+        return paid.first { $0.extraUsageInfo?.state == .unread }.map { (.unreadCredits, $0) }
+    }
+
+    /// The account whose paid credits carry this lane, now or from the next request on.
     public func creditsAccount(at now: Date) -> AccountSnapshot? {
-        billingAccounts.first { !$0.isStale(at: now) }
-            ?? (isExhausted(at: now) ? paidFallbackAccounts.first { !$0.isStale(at: now) } : nil)
+        guard let reserve = reserve(at: now), reserve.kind == .billing || reserve.kind == .credits else { return nil }
+        return reserve.account
     }
 
     /// Why no credits carry an exhausted lane although an account may have some; nil when that is not so.
     public func creditsObstacle(at now: Date, label: (AccountSnapshot) -> String) -> (account: AccountSnapshot, text: String)? {
-        guard isExhausted(at: now), creditsAccount(at: now) == nil else { return nil }
+        guard isExhausted(at: now), reserve(at: now) == nil else { return nil }
         if let account = unconfiguredCreditAccounts.first(where: { !$0.isStale(at: now) }) {
             return (account, "\(label(account)) has credits, but TeamClaude is not allowed to use them.")
         }
-        if let account = accounts.first(where: { !$0.isStale(at: now) && $0.isSpendCapped }),
-           let credits = account.extraUsageInfo {
+        if let account = accounts.first(where: \.isSpendCapped), let credits = account.extraUsageInfo {
             return (account, "\(label(account)) reached its credits cap (\(credits.spendText(at: now))).")
         }
         if let account = accounts.first(where: { $0.extraUsageInfo?.creditsUnconfirmed(at: now) == true }),
-           let note = account.extraUsageInfo?.agedNote(at: now) {
-            return (account, "\(label(account)) had no credits \(note). TeamClaude has not read them again since.")
+           let credits = account.extraUsageInfo {
+            return (account, "\(label(account)) had no credits \(credits.whenRead(at: now)). "
+                    + "TeamClaude has not read them again since.")
         }
         return nil
     }

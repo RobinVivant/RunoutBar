@@ -14,7 +14,9 @@ import Testing
         var cap: Int? = 500
         /// The `spend` object, or nil when the proxy holds none.
         var spend: String? = #"{"enabled": true, "usedMinor": 4210, "limitMinor": null, "currency": "USD", "exponent": 2}"#
-        var creditsReadAgo: TimeInterval = 60
+        /// Age of the spending reading; nil when the proxy does not date it.
+        var creditsReadAgo: TimeInterval? = 60
+        var weekly = 1.0
         var probe = #""status": "error", "error": "HTTP 429: Rate limited.""#
     }
 
@@ -27,7 +29,7 @@ import Testing
     private func lane(_ reading: Reading) throws -> (ada: AccountSnapshot, credits: ExtraUsage, lane: CapacityLane) {
         func ms(_ ago: TimeInterval) -> Int { Int((now.timeIntervalSince1970 - ago) * 1000) }
         let quota = """
-        "unified7d": 1.0, "unified7dReset": \(ms(-86_400)), "unified7dSeenAt": \(ms(30)), "sessionWindowStated": false
+        "unified7d": \(reading.weekly), "unified7dReset": \(ms(-86_400)), "unified7dSeenAt": \(ms(30)), "sessionWindowStated": false
         """
         let json = """
         {"server": {"version": "1.1.38"}, "switchThreshold": 0.98,
@@ -39,7 +41,7 @@ import Testing
            "onExtraUsage": \(reading.onCredits), "maxSpend": \(reading.cap.map(String.init) ?? "null"),
            "fallbackTier": \(reading.fallbackTier.map { "\"\($0)\"" } ?? "null"),
            "quota": {\(quota), "spend": \(reading.spend ?? "null"),
-                     "resetCredits": {"available": 0, "seenAt": \(ms(reading.creditsReadAgo))}}},
+                     "resetCredits": \(reading.creditsReadAgo.map { "{\"available\": 0, \"seenAt\": \(ms($0))}" } ?? "null")}},
           {"name": "bob@example.com", "type": "oauth", "provider": "anthropic", "status": "active",
            "unavailable": "quota", "quota": {\(quota)}}
         ]}
@@ -76,7 +78,8 @@ import Testing
         #expect(credits.state == .armed)
         #expect(credits.creditsStatus(at: now) == "credits ready")
         #expect(lane.creditsAccount(at: now)?.id == "ada@example.com")
-        #expect(warning(lane) == "Claude on credits")
+        #expect(lane.reserve(at: now)?.kind == .credits)
+        #expect(warning(lane) == "Claude quota spent, credits ready")
     }
 
     @Test func creditsStayASideNoteWhileIncludedQuotaIsLeft() throws {
@@ -127,13 +130,23 @@ import Testing
         #expect(serving.readAt == nil)
         #expect(serving.capFraction == nil)
         #expect(serving.spendText(at: now) == "spend not read yet · cap $500")
-        #expect(serving.menuBarText(at: now) == "credits")
+        #expect(serving.menuBarText(at: now) == "credits, cap $500")
         #expect(servingLane.creditsAccount(at: now) != nil)
 
         let (_, waiting, waitingLane) = try lane(Reading(fallbackTier: "paid", spend: nil))
         #expect(waiting.state == .unread)
-        #expect(waiting.creditsStatus(at: now) == "credits ready")
-        #expect(waitingLane.creditsAccount(at: now) != nil)
+        // Nobody has said that there are credits, so they are neither ready nor ruled out.
+        #expect(waiting.creditsStatus(at: now) == "credits not read yet")
+        #expect(waitingLane.creditsAccount(at: now) == nil)
+        #expect(waitingLane.reserve(at: now)?.kind == .unreadCredits)
+        #expect(warning(waitingLane) == "Claude quota spent, credits not read")
+
+        // A reading that states no amount is not zero either.
+        let noAmount = #"{"enabled": true, "usedMinor": null, "limitMinor": null, "currency": "USD", "exponent": 2}"#
+        let (_, blank, _) = try lane(Reading(onCredits: true, fallbackTier: "paid", spend: noAmount))
+        #expect(blank.formattedUsed == nil)
+        #expect(blank.spendText(at: now) == "spend not read yet · cap $500")
+        #expect(blank.menuBarText(at: now) == "credits, cap $500")
     }
 
     @Test func anOldReadingSaysWhenItWasTaken() throws {
@@ -160,10 +173,105 @@ import Testing
         #expect(lane.creditsObstacle(at: now) { _ in "Ada" }?.text
             == "Ada had no credits \(note). TeamClaude has not read them again since.")
 
+        // Without a date it is no more certain.
+        let (_, undated, undatedLane) = try self.lane(Reading(spend: Self.noCredits, creditsReadAgo: nil))
+        #expect(undated.creditsStatus(at: now) == "no credits when last read, not rechecked")
+        #expect(undatedLane.creditsObstacle(at: now) { _ in "Ada" }?.text
+            == "Ada had no credits when last read. TeamClaude has not read them again since.")
+
         let (_, recent, recentLane) = try self.lane(Reading(spend: Self.noCredits))
         #expect(!recent.creditsUnconfirmed(at: now))
         #expect(recent.creditsStatus(at: now) == "out of credits")
         #expect(recentLane.creditsObstacle(at: now) { _ in "Ada" } == nil)
+    }
+
+    @Test func anUndatedAmountSaysSo() throws {
+        let (_, credits, _) = try lane(Reading(onCredits: true, creditsReadAgo: nil))
+        #expect(credits.spendText(at: now) == "$42.10 / $500 (undated)")
+        #expect(credits.menuBarText(at: now) == "$42/$500 (undated)")
+    }
+
+    @Test func includedQuotaPastTheSwitchThresholdIsNotCredits() throws {
+        let (_, _, lane) = try lane(Reading(fallbackTier: "free", weekly: 0.99))
+        #expect(lane.reserve(at: now)?.kind == .includedQuota)
+        #expect(lane.creditsAccount(at: now) == nil)
+        #expect(lane.creditsObstacle(at: now) { $0.id } == nil)
+        #expect(warning(lane) == "Claude nearly spent")
+    }
+
+    @Test func anAccountThatCannotServeHoldsNoCreditsReady() throws {
+        let (ada, _, lane) = try lane(Reading(unavailable: "throttled"))
+        #expect(!ada.hasPaidFallback)
+        #expect(lane.reserve(at: now) == nil)
+        #expect(warning(lane) == "Claude pool spent")
+    }
+
+    @Test func aZeroCapDoesNotHideServingBeforeAnythingIsSpent() throws {
+        let unspent = #"{"enabled": true, "usedMinor": 0, "limitMinor": null, "currency": "USD", "exponent": 2}"#
+        let (_, serving, lane) = try lane(Reading(onCredits: true, cap: 0, spend: unspent))
+        #expect(serving.state == .billing)
+        #expect(lane.reserve(at: now)?.kind == .billing)
+        let (_, spent, _) = try self.lane(Reading(onCredits: true, cap: 0))
+        #expect(spent.state == .spendCapped)
+    }
+
+    @Test func billingShowsWhileAnotherAccountHasQuotaLeft() throws {
+        var (_, _, lane) = try lane(Reading(onCredits: true, fallbackTier: "paid"))
+        lane.accounts[1].windows[0].used = 40
+        #expect(!lane.isExhausted(at: now))
+        #expect(lane.reserve(at: now)?.kind == .billing)
+    }
+
+    @Test func amountsNearTheCapDoNotRoundUpToIt() {
+        func credits(_ used: Double, _ cap: Double) -> ExtraUsage {
+            ExtraUsage(enabled: true, usedMinor: used, allowed: true, active: true, maxSpend: cap, readAt: now)
+        }
+        #expect(credits(2_520, 25.25).spendText(at: now) == "$25.20 / $25.25")
+        #expect(credits(2_520, 25.25).menuBarText(at: now) == "$25.20/$25.25")
+        #expect(credits(49_960, 500).menuBarText(at: now) == "$499.60/$500")
+        #expect(credits(999_000, 10_000).menuBarText(at: now) == "$9,990.00/$10k")
+        #expect(credits(4_210, 1_250).menuBarText(at: now) == "$42/$1,250.00")
+        #expect(credits(50_000, 500).menuBarText(at: now) == "$500/$500")
+    }
+
+    @Test func notificationsAgreeWithTheCredits() throws {
+        let preferences = AlertPreferences()
+        func notices(_ lane: CapacityLane, before: AlertState?) -> (AlertState, [String]) {
+            let samples = [30.0, 20, 1].map { Sample(time: now.addingTimeInterval(-$0 * 3600), values: ["7d": 100]) }
+            let history = History(accounts: ["ada@example.com": samples, "bob@example.com": samples])
+            let out = PoolRunOut.make(lane: lane, history: history, now: now, week: WorkWeek())
+            #expect(out?.state == .critical)
+            let entry = LaneRunOut(lane: lane, runOut: out, weeklyLeft: 0, openAccounts: 0, bankedResets: 0)
+            let global = GlobalRunOut(lanes: [entry], target: nil, bottleneck: entry, shortCount: 1, state: .critical)
+            let result = Alerts.evaluate(accounts: lane.accounts, proxyUp: true, latestTeamClaude: nil,
+                                         installedTeamClaude: nil, previous: before, now: now, label: { _ in "Ada" },
+                                         globalRunOut: global, preferences: preferences)
+            return (result.state, result.notices.map(\.title))
+        }
+        var calm = AlertState()
+        calm.runwayStates = ["claude": .lasts]
+        calm.billingAccounts = []
+        calm.outOfCreditsAccounts = []
+        calm.spendCappedAccounts = []
+
+        let (carried, billing) = notices(try lane(Reading(onCredits: true, fallbackTier: "paid")).lane, before: calm)
+        #expect(billing.contains("Ada — extra usage billing"))
+        #expect(!billing.contains("Claude runway critical"))
+        // The reserve ends while the pool is still spent: now it is out.
+        let cap = #"{"enabled": true, "usedMinor": 50000, "limitMinor": null, "currency": "USD", "exponent": 2}"#
+        let (_, capped) = notices(try lane(Reading(spend: cap)).lane, before: carried)
+        #expect(capped.contains("Claude runway critical"))
+
+        let (_, old) = notices(try lane(Reading(spend: Self.noCredits, creditsReadAgo: 3 * 3600)).lane, before: calm)
+        #expect(!old.contains("Ada — extra usage out of credits"))
+        let (_, recent) = notices(try lane(Reading(spend: Self.noCredits)).lane, before: calm)
+        #expect(recent.contains("Ada — extra usage out of credits"))
+
+        let (_, low) = notices(try lane(Reading(fallbackTier: "free", weekly: 0.99)).lane, before: calm)
+        #expect(low.contains("Claude nearly spent"))
+        #expect(!low.contains("No Claude capacity left"))
+        let (_, unread) = notices(try lane(Reading(fallbackTier: "paid", spend: nil)).lane, before: calm)
+        #expect(unread.contains("Included Claude quota spent"))
     }
 
     @Test func aSuccessfulUsageCheckDatesTheSpending() throws {

@@ -55,7 +55,7 @@ public enum DemoSnapshot {
                 account.extraUsage = false
                 account.spend = "$0.00 spent"
                 account.extraUsageInfo = ExtraUsage(enabled: false, usedMinor: 0, limitMinor: nil,
-                                                    currency: "USD", exponent: 2, userDisabled: true)
+                                                    currency: "USD", exponent: 2, userDisabled: true, readAt: now)
                 account.resets = ResetCredits(available: 3, usableNow: 3, fableOnly: 2,
                                               nextExpiry: now.addingTimeInterval(23 * 86_400), seenAt: now)
                 account.signIn = SignIn(holder: .teamclaude, account: entry.id,
@@ -76,7 +76,7 @@ public enum DemoSnapshot {
                 account.spend = "$14.35 of $500.00"
                 account.extraUsageInfo = ExtraUsage(enabled: true, usedMinor: 1_435, limitMinor: 50_000,
                                                     currency: "USD", exponent: 2, allowed: true, active: false,
-                                                    maxSpend: 10_000)
+                                                    maxSpend: 10_000, readAt: now)
                 account.resets = ResetCredits(available: 1, usableNow: 1,
                                               nextExpiry: now.addingTimeInterval(6 * 86_400), seenAt: now)
                 account.signIn = SignIn(holder: .teamclaude, account: entry.id,

@@ -285,8 +285,14 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
             let label = Alerts.signInTitle(urgentSignIn, accounts: snapshot.accounts) { snapshot.identity(for: $0).label }
             warningText = "\(label): \(urgentSignIn.headline(now: now))"
         } else if summary.exhausted {
-            let credits = lanes.first { $0.provider == .claude }?.creditsAccount(at: now)
-            warningText = credits != nil && snapshot.proxy.up ? "Claude on credits" : "Claude pool spent"
+            let reserve = snapshot.proxy.up ? lanes.first { $0.provider == .claude }?.reserve(at: now) : nil
+            switch reserve?.kind {
+            case .billing: warningText = "Claude on credits"
+            case .credits: warningText = "Claude quota spent, credits ready"
+            case .unreadCredits: warningText = "Claude quota spent, credits not read"
+            case .includedQuota: warningText = "Claude nearly spent"
+            case nil: warningText = "Claude pool spent"
+            }
         } else if lanes.contains(where: { $0.provider == .codex && $0.kind.isPooled && $0.isExhausted(at: now) }) {
             warningText = "Codex pool spent"
         }

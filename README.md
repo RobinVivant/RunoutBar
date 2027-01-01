@@ -130,7 +130,9 @@ swift run RunoutBar --demo
   bars, **Menu bar run-out** shows the earliest active lane projected to run short (such as `G Wed 09:33`), or a green `✓` when every
   active lane lasts past the work week (`Earliest active lane`, `Claude pool only`, or `Off` in
   settings). While paid credits carry the Claude pool, the money spent this month and the cap show
-  there instead in every mode (`Cl $18/$500`, or `Cl credits` before the amount is known). Right click for Refresh, Open Dashboard and Quit.
+  there instead in every mode (`Cl $18/$500`, or `Cl credits, cap $500` before the amount is known). `low` means every Claude account is
+  past its switch threshold with some included quota left, and `credits?` that TeamClaude tries
+  credits it has not read yet. Right click for Refresh, Open Dashboard and Quit.
 - **Usage tab**: active sessions across TeamClaude and Google AI, the next real limit wall (keeping
   routine TeamClaude rotations separate from hard walls), and the **Work-week runway** card
   comparing every capacity lane (`Claude` pool, `Codex`, `Gemini`, `Claude and GPT`) against Friday

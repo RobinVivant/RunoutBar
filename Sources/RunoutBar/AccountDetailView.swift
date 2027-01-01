@@ -67,10 +67,10 @@ struct AccountDetailView: View {
                     if live, account.isBillingExtraUsage {
                         let spent = account.extraUsageInfo.map { " (\($0.spendText(at: model.now)))" } ?? ""
                         Callout(symbol: "dollarsign.circle.fill", color: Palette.amber,
-                                text: "Week used up; running on credits\(spent)")
+                                text: "Running on credits\(spent)")
                     } else if live, let xu = account.extraUsageInfo, xu.creditsUnconfirmed(at: model.now) {
                         Callout(symbol: "questionmark.circle.fill", color: Palette.amber,
-                                text: "No credits \(xu.agedNote(at: model.now) ?? "earlier"), and not read again since")
+                                text: "No credits \(xu.whenRead(at: model.now)), and not read again since")
                     } else if live, account.isOutOfCredits {
                         let spent = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
                         let isBillingErr = account.extraUsageInfo?.billingUnavailable == true
@@ -83,7 +83,7 @@ struct AccountDetailView: View {
                         let spent = account.extraUsageInfo?.compactSpendSummary.map { " (\($0))" } ?? ""
                         Callout(symbol: "hand.raised.fill", color: Palette.amber,
                                 text: "Extra-usage spend cap reached\(spent); only included quota is served")
-                    } else if live, account.unavailable == "quota", account.hasPaidFallback {
+                    } else if live, account.hasPaidFallback, account.extraUsageInfo?.fallbackTier == "paid" {
                         Callout(symbol: "creditcard.fill", color: Palette.amber,
                                 text: "Included quota full — paid extra usage fallback ready")
                     } else if live, account.unavailable == "quota", account.extraUsageInfo?.fallbackTier == "free" {

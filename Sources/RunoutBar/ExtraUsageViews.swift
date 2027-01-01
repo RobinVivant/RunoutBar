@@ -17,10 +17,6 @@ struct ExtraUsageCard: View {
 
     private var currencyCode: String { info.currency ?? "USD" }
 
-    private var zeroMoney: String {
-        Format.money(0, currency: info.currency, exponent: info.exponent)
-    }
-
     private func presetLabel(_ value: Double?) -> String {
         guard let value else { return "None" }
         return Format.money(value, currency: info.currency, exponent: info.exponent, compact: true)
@@ -110,7 +106,7 @@ struct ExtraUsageCard: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("Extra usage").font(.system(size: 12, weight: .semibold))
-            Text(info.formattedUsed ?? (info.isRead ? zeroMoney : "—"))
+            Text(info.formattedUsed ?? "—")
                 .font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(headlineColor)
             Spacer(minLength: 4)
@@ -193,7 +189,7 @@ struct ExtraUsageCard: View {
                         text: "Serving on paid extra usage now. TeamClaude switches back once any Claude account resets.")
             } else if info.creditsUnconfirmed(at: model.now) {
                 Callout(symbol: "questionmark.circle.fill", color: Palette.amber,
-                        text: "No credits \(info.agedNote(at: model.now) ?? "earlier"), and no usage check has succeeded "
+                        text: "No credits \(info.whenRead(at: model.now)), and no usage check has succeeded "
                             + "since. TeamClaude does not use credits added later until one does.")
             } else if info.state == .unread {
                 Callout(symbol: "creditcard", color: .secondary,

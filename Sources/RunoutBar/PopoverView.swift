@@ -256,19 +256,18 @@ struct Banners: View {
                 }
             } else if summary.exhausted {
                 let when = summary.freeAgainAt.map { " until \(Format.dayTime($0))" } ?? ""
-                let fallbacks = model.proxy.up
-                    ? model.accounts.filter {
-                        $0.provider == .claude && !$0.isStale(at: model.now) && $0.hasPaidFallback
-                    }
-                    : []
-                if let primary = fallbacks.first {
-                    let names = fallbacks.map { model.identity($0.id).label }.joined(separator: ", ")
-                    banner(symbol: "creditcard.fill", color: Palette.amber,
-                           title: "Included Claude quota spent",
-                           detail: "Paid fallback ready on \(names)\(when)",
+                if let reserve = model.reserve {
+                    let name = model.identity(reserve.account.id).label
+                    let low = reserve.kind == .includedQuota
+                    banner(symbol: low ? "hourglass" : "creditcard.fill", color: Palette.amber,
+                           title: low ? "Claude past its switch thresholds" : "Included Claude quota spent",
+                           detail: low ? "\(name) still has included quota, which is used up first."
+                               : reserve.kind == .unreadCredits
+                               ? "TeamClaude tries the credits of \(name) next. It has not read them yet."
+                               : "Credits ready on \(name)\(when)",
                            action: "Manage") {
                         model.tab = .usage
-                        model.selectedAccount = primary.id
+                        model.selectedAccount = reserve.account.id
                     }
                 } else if let obstacle = model.creditsObstacle {
                     banner(symbol: "hourglass", color: Palette.red, title: "No Claude capacity left\(when)",

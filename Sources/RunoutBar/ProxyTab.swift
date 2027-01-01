@@ -444,9 +444,9 @@ struct SourcesTab: View {
             return xu.allowed ? "Stale reading · fallback enabled\(cap)" : "Stale reading"
         }
         if xu.state == .billing { return "On credits · \(xu.spendText(at: model.now))" }
-        if xu.state == .unread { return "Credits ready · \(xu.spendText(at: model.now))" }
-        if xu.creditsUnconfirmed(at: model.now), let note = xu.agedNote(at: model.now) {
-            return "No credits \(note) · not rechecked"
+        if xu.state == .unread { return "Allowed · \(xu.spendText(at: model.now))" }
+        if xu.creditsUnconfirmed(at: model.now) {
+            return "No credits \(xu.whenRead(at: model.now)) · not rechecked"
         }
         if xu.state == .outOfCredits {
             let label = xu.billingUnavailable && xu.disabledReason != "out_of_credits"

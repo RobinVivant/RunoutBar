@@ -70,7 +70,8 @@ struct UsageTab: View {
             if section.provider == .codex && model.codexRoutingError != nil { return "Check Sources" }
             if section.provider == .claude, let credits = model.creditsAccount, let xu = credits.extraUsageInfo {
                 let lead = xu.state == .billing ? "On credits" : "Credits"
-                return ["\(lead) → \(model.identity(credits.id).label)", xu.compactSpendSummary].compactMap { $0 }
+                return ["\(lead) → \(model.identity(credits.id).label)", 
+                        xu.agedNote(at: model.now) == nil ? xu.compactSpendSummary : nil].compactMap { $0 }
                     .joined(separator: " · ")
             }
             let routed = section.accounts.first(where: \.routing).map { "Routing → \(model.identity($0.id).label)" }
@@ -223,9 +224,7 @@ struct RunwayCard: View {
         }
         let hardOutNow = global.lanes.contains { entry in
             guard let at = entry.runOut?.at, at <= model.now else { return false }
-            let hasPaid = entry.lane.billingAccounts.contains { model.isLiveBilling($0) }
-                || entry.lane.paidFallbackAccounts.contains { model.isLivePaidFallback($0) }
-            return !hasPaid
+            return !model.proxy.up || entry.lane.reserve(at: model.now) == nil
         }
         if hardOutNow {
             Pill(text: "out", color: Palette.red)
@@ -235,11 +234,8 @@ struct RunwayCard: View {
             switch global.state {
             case .critical:
                 let outNow = global.bottleneck?.runOut?.at.map { $0 <= model.now } ?? false
-                let bottleneckFallback = global.bottleneck?.lane.paidFallbackAccounts.contains {
-                    model.isLivePaidFallback($0)
-                } ?? false
-                if outNow, bottleneckFallback {
-                    Pill(text: "paid fallback", color: Palette.amber)
+                if outNow, let reserve = model.reserve {
+                    Pill(text: reserve.kind == .includedQuota ? "low" : "credits next", color: Palette.amber)
                 } else {
                     Pill(text: "\(global.criticalCount) critical", color: Palette.red)
                 }
@@ -324,7 +320,8 @@ struct RunwayCard: View {
     @ViewBuilder
     private func statusView(_ entry: LaneRunOut) -> some View {
         if model.proxy.up, let credits = entry.lane.creditsAccount(at: model.now) {
-            Text(credits.extraUsageInfo?.formattedCompactUsed ?? "credits")
+            let xu = credits.extraUsageInfo
+            Text((xu?.agedNote(at: model.now) == nil ? xu?.formattedCompactUsed : nil) ?? "credits")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Palette.amber)
@@ -341,11 +338,11 @@ struct RunwayCard: View {
                     .foregroundStyle(Palette.ok)
                     .lineLimit(1)
             case .short, .critical:
-                let isOutNow = runOut.at.map { $0 <= model.now } ?? false
-                Text(isOutNow ? "out" : (runOut.at.map(Format.dayTime) ?? "short"))
+                let hasReserve = model.proxy.up && entry.lane.reserve(at: model.now) != nil
+                Text(runOut.at == nil ? "short" : model.runOutLabel(runOut, in: entry.lane))
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(runOut.state.color)
+                    .foregroundStyle(hasReserve ? Palette.amber : runOut.state.color)
                     .lineLimit(1)
             }
         } else if entry.lane.accounts.contains(where: { $0.isStale(at: model.now) || $0.error != nil }) {
@@ -606,7 +603,7 @@ struct AccountRow: View {
                     .help("Extra-usage monthly spend cap reached.")
             case .outOfCredits where xu.creditsUnconfirmed(at: model.now):
                 Pill(text: "credits unknown", color: Palette.amber, symbol: "questionmark.circle")
-                    .help("TeamClaude read no credits \(xu.agedNote(at: model.now) ?? "earlier") and has not been able to "
+                    .help("TeamClaude read no credits \(xu.whenRead(at: model.now)) and has not been able to "
                           + "read them again. It does not use credits added since until a usage check succeeds.")
             case .outOfCredits:
                 let isBillingErr = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
@@ -635,7 +632,7 @@ struct AccountRow: View {
         guard model.isLive(account) else { return false }
         switch xu.state {
         case .billing, .spendCapped: return true
-        case .armed, .unread: return account.unavailable == "quota"
+        case .armed, .unread: return xu.fallbackTier == "paid"
         case .outOfCredits, .availableNotArmed, .off: return false
         }
     }
@@ -709,11 +706,13 @@ struct AccountRow: View {
            account.unavailable != nil || xu.state == .billing || xu.state == .outOfCredits {
             switch xu.state {
             case .billing where account.sessions > 0: return "\(account.sessions) active"
-            case .billing: return "week used up"
-            // The pill beside it says "credits unknown" or "credits off".
+            case .billing: return "serving on paid usage"
+            // The pill beside it names the state.
             case .outOfCredits where xu.creditsUnconfirmed(at: model.now):
-                return "none \(xu.agedNote(at: model.now) ?? "earlier")"
+                return "none \(xu.whenRead(at: model.now))"
+            case .outOfCredits: return xu.spendText(at: model.now)
             case .availableNotArmed: return "not allowed here"
+            case .armed where xu.fallbackTier != "paid": break
             default: return status
             }
         }

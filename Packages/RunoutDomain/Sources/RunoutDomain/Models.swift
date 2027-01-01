@@ -164,7 +164,7 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
     public var isOutOfCredits: Bool { billingUnavailable || disabledReason == "out_of_credits" }
 
     public var canServePaidFallback: Bool {
-        (enabled || (!isRead && fallbackTier == "paid")) && allowed && !isSpendCapped && !isOutOfCredits
+        enabled && allowed && !isSpendCapped && !isOutOfCredits
     }
 
     /// Share of the effective spend cap used, 0 to 1, or nil when uncapped or the amount is unknown.
@@ -178,7 +178,8 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
         if spendCappedByProxy { return .spendCapped }
         if isOutOfCredits && (allowed || billingUnavailable) { return .outOfCredits }
         // TeamClaude can keep its "serving" mark on an account that has just reached the cap.
-        if isSpendCapped { return .spendCapped }
+        // A cap of 0 binds there only once something was spent, so its mark counts until then.
+        if isSpendCapped && !(active && !hasSpend) { return .spendCapped }
         if active && !isOutOfCredits { return .billing }
         if enabled && allowed { return .armed }
         if !isRead && allowed { return .unread }
@@ -198,8 +199,22 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
         effectiveCapMajor.map { Format.money($0, currency: currency, exponent: exponent) }
     }
 
+    /// The cap in short form where that is exact ("$10k", "$500"), else in full ("$25.25"): a rounded cap
+    /// could read as reached.
     public var formattedCompactCap: String? {
-        effectiveCapMajor.map { Format.money($0, currency: currency, exponent: exponent, compact: true) }
+        effectiveCapMajor.map { cap in
+            let step: Double = cap >= 1_000_000 ? 100_000 : cap >= 1_000 ? 100 : 1
+            let exact = cap < 10 || cap.truncatingRemainder(dividingBy: step) == 0
+            return Format.money(cap, currency: currency, exponent: exponent, compact: exact)
+        }
+    }
+
+    /// The short amount, in full when rounding would make it look like the cap.
+    private var formattedUsedBesideCap: String? {
+        guard let used = usedMajor, let cap = effectiveCapMajor, used < cap,
+              formattedCompactUsed == Format.money(cap, currency: currency, exponent: exponent, compact: true)
+        else { return formattedCompactUsed }
+        return formattedUsed
     }
 
     /// Human-readable spend summary, e.g. "$14.35 of $10,000.00" or "$0.00 spent · out of credits".
@@ -222,7 +237,7 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
 
     /// Compact spend + cap figure for rows and badges, e.g. "$14 / $10k" or "$0.00".
     public var compactSpendSummary: String? {
-        guard let used = formattedCompactUsed else { return nil }
+        guard let used = formattedUsedBesideCap else { return nil }
         if let cap = formattedCompactCap { return "\(used) / \(cap)" }
         return used
     }
@@ -238,10 +253,18 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
         return "at " + (Calendar.current.isDate(readAt, inSameDayAs: now) ? Format.time(readAt) : Format.dayTime(readAt))
     }
 
-    /// Anthropic's last word was "no credits", but that is old: credits added since would not show, and
-    /// TeamClaude does not use them until it has read the account again.
+    /// The time beside an amount: "at 06:37" for an old one, "(undated)" when TeamClaude does not say.
+    private func readNote(at now: Date) -> String? {
+        readAt == nil ? "(undated)" : agedNote(at: now)
+    }
+
+    /// When the last word on the credits is from, for a sentence: "at 06:37" or "when last read".
+    public func whenRead(at now: Date) -> String { agedNote(at: now) ?? "when last read" }
+
+    /// Anthropic's last word was "no credits", but that is old or undated: credits added since would not
+    /// show, and TeamClaude does not use them until it has read the account again.
     public func creditsUnconfirmed(at now: Date) -> Bool {
-        state == .outOfCredits && !billingUnavailable && isAged(at: now)
+        state == .outOfCredits && !billingUnavailable && (readAt == nil || isAged(at: now))
     }
 
     /// Money spent and the cap, with the time of an old reading: "$42.10 / $500 at 06:37". Says so when
@@ -252,14 +275,16 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
                 .joined(separator: " · ")
         }
         let figures = formattedCompactCap.map { "\(used) / \($0)" } ?? used
-        return [figures, agedNote(at: now)].compactMap { $0 }.joined(separator: " ")
+        return [figures, readNote(at: now)].compactMap { $0 }.joined(separator: " ")
     }
 
-    /// The same for the menu bar: "$42/$500", or "credits" when the amount is not known.
+    /// The same for the menu bar: "$42/$500", or "credits, cap $500" when the amount is not known.
     public func menuBarText(at now: Date) -> String {
-        guard let used = formattedCompactUsed else { return "credits" }
+        guard let used = formattedUsedBesideCap else {
+            return "credits" + (formattedCompactCap.map { ", cap \($0)" } ?? "")
+        }
         let figures = formattedCompactCap.map { "\(used)/\($0)" } ?? used
-        return [figures, agedNote(at: now)].compactMap { $0 }.joined(separator: " ")
+        return [figures, readNote(at: now)].compactMap { $0 }.joined(separator: " ")
     }
 
     /// Where the account stands with paid credits, in plain words; nil when there is nothing to say.
@@ -269,8 +294,9 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
         case .spendCapped: return "credits cap reached"
         case .outOfCredits:
             if billingUnavailable && disabledReason != "out_of_credits" { return "billing error" }
-            return agedNote(at: now).map { "no credits \($0), not rechecked" } ?? "out of credits"
-        case .armed, .unread: return "credits ready"
+            return creditsUnconfirmed(at: now) ? "no credits \(whenRead(at: now)), not rechecked" : "out of credits"
+        case .armed: return fallbackTier == "paid" ? "credits ready" : "credits allowed"
+        case .unread: return "credits not read yet"
         case .availableNotArmed: return "credits not allowed in TeamClaude"
         case .off: return allowed ? "credits off at Anthropic" : nil
         }
@@ -629,7 +655,8 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
     public var hasPaidFallback: Bool {
         guard let info = extraUsageInfo, info.canServePaidFallback else { return false }
         if status == "error" { return false }
-        if let unavailable, ["disabled", "spend-capped", "capped", "error", "entitlement", "billing"].contains(unavailable) {
+        if let unavailable, ["disabled", "spend-capped", "capped", "error", "entitlement", "billing", "throttled",
+                                       "exhausted", "cordoned", "routing", "credential"].contains(unavailable) {
             return false
         }
         return true
