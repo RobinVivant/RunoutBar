@@ -127,10 +127,12 @@ swift run RunoutBar --demo
   accounts, honoring per-account/per-window switch thresholds, and `100%` for direct Codex and
   Google AI CLIs), and grey at the last known level when stale. A dot marks the route in each pool.
   A warning triangle means a source or sign-in needs attention. Beside the
-  bars, **Menu bar run-out** shows active extra-usage spend (`Cl $18` / `Cl paid`) when billing, the
-  earliest active lane projected to run short (such as `G Wed 09:33`), or a green `✓` when every
+  bars, **Menu bar run-out** shows the earliest active lane projected to run short (such as `G Wed 09:33`), or a green `✓` when every
   active lane lasts past the work week (`Earliest active lane`, `Claude pool only`, or `Off` in
-  settings). Right click for Refresh, Open Dashboard and Quit.
+  settings). While paid credits carry the Claude pool, the money spent this month and the cap show
+  there instead in every mode (`Cl $18/$500`, or `Cl credits, cap $500` before the amount is known). `low` means every Claude account is
+  past its switch threshold with some included quota left, and `credits?` that TeamClaude tries
+  credits it has not read yet. Right click for Refresh, Open Dashboard and Quit.
 - **Usage tab**: active sessions across TeamClaude and Google AI, the next real limit wall (keeping
   routine TeamClaude rotations separate from hard walls), and the **Work-week runway** card
   comparing every capacity lane (`Claude` pool, `Codex`, `Gemini`, `Claude and GPT`) against Friday
@@ -138,8 +140,8 @@ swift run RunoutBar --demo
   budget, paid-fallback status and account breakdown. Below sit banked resets, a **Weekly pace**
   chart (`All | Pooled | Direct`) where pooled handoffs stay calm while real walls highlight in
   amber, and account rows grouped by source (`Anthropic · TeamClaude Pool`, pooled or direct Codex,
-  `Google AI · Antigravity`), with pills for extra usage (`credits`, `credits off`, `billing`,
-  `cap hit`, `out of credits`) and prepaid API-key credits (`API key`). Click any row for its window timelines,
+  `Google AI · Antigravity`), with pills for extra usage (`credits`, `credits off`, `on credits`,
+  `cap hit`, `out of credits`, `credits unknown`) and prepaid API-key credits (`API key`). Click any row for its window timelines,
   work-week runway, extra-usage controls, banked resets, models and details.
 - **Activity tab** shows weekly usage over 6 hours, 24 hours or 7 days (`All | Pooled | Direct`), burn
   totals (`+X% in 24 h`) and extra-usage spend on every account card, and TeamClaude proxy token
@@ -238,6 +240,11 @@ iOS/scripts/install.sh
   whether it is actively billing, and month-to-date spend against any local `maxSpend` or seat cap
   (plus `out of credits` or `billing error` when an org credit pool runs empty, since Anthropic's
   usage endpoint exposes per-seat spend and limit rather than a shared org balance).
+  An account that has used up its week and runs on credits has its own **Credits** line with the
+  amount and the cap, apart from the limit percentages. Only TeamClaude's usage checks read the
+  spending, so a reading older than 10 minutes says when it was taken. `credits unknown` means
+  the last check found no credits and none has succeeded since: TeamClaude does not use credits
+  added later until one does.
   On a local proxy, the account's **Extra usage** card lets you toggle `allowExtraUsage`, set or
   clear a monthly `maxSpend` cap, and reload TeamClaude live after confirming. Anthropic API-key
   accounts (`type: "apikey"`) are kept separate from the subscription runway and show their

@@ -240,35 +240,38 @@ struct Banners: View {
                 banner(symbol: "hourglass", color: Palette.red, title: "No Codex capacity left",
                        detail: "All subscriptions have reached their switch thresholds.", action: nil, perform: nil)
             }
-            if model.proxy.up,
-               let billing = model.accounts.first(where: {
-                   $0.provider == .claude && !$0.isStale(at: model.now) && $0.isBillingExtraUsage
-               }) {
-                let spend = billing.extraUsageInfo?.compactSpendSummary
+            if let reserve = model.reserve, reserve.kind == .billing {
+                let spend = model.creditsAccount?.extraUsageInfo?.spendText(at: model.now)
+                let names = CapacityLane.names(of: reserve) { model.identity($0.id).label }
                 let reset = summary.freeAgainAt.map { "included resets \(Format.dayTime($0))" }
                 let detail = [spend, reset].compactMap { $0 }.joined(separator: " · ")
                 banner(symbol: "dollarsign.circle.fill", color: Palette.amber,
-                       title: "Billing extra usage on \(model.identity(billing.id).label)",
+                       title: "Running on the credits of \(names)",
                        detail: detail.isEmpty ? nil : detail,
                        action: "Manage") {
                     model.tab = .usage
-                    model.selectedAccount = billing.id
+                    model.selectedAccount = reserve.accounts.first?.id
                 }
             } else if summary.exhausted {
                 let when = summary.freeAgainAt.map { " until \(Format.dayTime($0))" } ?? ""
-                let fallbacks = model.proxy.up
-                    ? model.accounts.filter {
-                        $0.provider == .claude && !$0.isStale(at: model.now) && $0.hasPaidFallback
-                    }
-                    : []
-                if let primary = fallbacks.first {
-                    let names = fallbacks.map { model.identity($0.id).label }.joined(separator: ", ")
-                    banner(symbol: "creditcard.fill", color: Palette.amber,
-                           title: "Included Claude quota spent",
-                           detail: "Paid fallback ready on \(names)\(when)",
+                if let reserve = model.reserve {
+                    let name = CapacityLane.names(of: reserve) { model.identity($0.id).label }
+                    let low = reserve.kind == .includedQuota
+                    banner(symbol: low ? "hourglass" : "creditcard.fill", color: Palette.amber,
+                           title: low ? "Claude past its switch thresholds" : "Included Claude quota spent",
+                           detail: low ? "\(name) still has included quota, which is used up first."
+                               : reserve.kind == .unreadCredits
+                               ? "TeamClaude tries the credits of \(name) next. It has not read them yet."
+                               : "Credits ready on \(name)\(when)",
                            action: "Manage") {
                         model.tab = .usage
-                        model.selectedAccount = primary.id
+                        model.selectedAccount = reserve.accounts.first?.id
+                    }
+                } else if let obstacle = model.creditsObstacle {
+                    banner(symbol: "hourglass", color: Palette.red, title: "No Claude capacity left\(when)",
+                           detail: obstacle.text, action: "Manage") {
+                        model.tab = .usage
+                        model.selectedAccount = obstacle.account.id
                     }
                 } else {
                     banner(symbol: "hourglass", color: Palette.red, title: "No Claude capacity left\(when)", detail: nil,

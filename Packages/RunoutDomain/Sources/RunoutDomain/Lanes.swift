@@ -117,6 +117,69 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
         accounts.filter(\.hasPaidFallback)
     }
 
+    /// What keeps a pool going once its accounts have reached their switch thresholds.
+    public enum Reserve: Sendable, Hashable {
+        /// Serving on paid credits now. This can start before every account is at its limit.
+        case billing
+        /// The next request goes on paid credits.
+        case credits
+        /// TeamClaude tries paid credits next, without having read whether there are any.
+        case unreadCredits
+        /// An account past its switch threshold still has included quota, which TeamClaude uses up first.
+        case includedQuota
+    }
+
+    /// The reserve TeamClaude draws on, by its own word on each account (`onExtraUsage`, `fallbackTier`);
+    /// nil while an account is below its limit and none bills, or when nothing is left. It lists every
+    /// account the reserve can come from: TeamClaude does not say which of several it takes next.
+    public func reserve(at now: Date) -> (kind: Reserve, accounts: [AccountSnapshot])? {
+        let fresh = accounts.filter { !$0.isStale(at: now) }
+        func on(_ tier: String) -> [AccountSnapshot] { fresh.filter { $0.extraUsageInfo?.fallbackTier == tier } }
+        let billing = fresh.filter(\.isBillingExtraUsage)
+        if !billing.isEmpty { return (.billing, billing) }
+        guard isExhausted(at: now) else { return nil }
+        let included = on("free")
+        if !included.isEmpty { return (.includedQuota, included) }
+        let paid = on("paid").filter { $0.hasPaidFallback || $0.extraUsageInfo?.state == .unread }
+        if paid.isEmpty { return nil }
+        return (paid.contains(where: \.hasPaidFallback) ? .credits : .unreadCredits, paid)
+    }
+
+    /// The accounts of a reserve for a sentence: "A and B" while they bill, "A or B" for what comes next. An
+    /// account whose credits nobody has read is marked beside one whose credits are known.
+    public static func names(of reserve: (kind: Reserve, accounts: [AccountSnapshot]),
+                             label: (AccountSnapshot) -> String) -> String {
+        reserve.accounts.map {
+            let unread = reserve.kind == .credits && $0.extraUsageInfo?.state == .unread
+            return label($0) + (unread ? " (not read yet)" : "")
+        }.joined(separator: reserve.kind == .billing ? " and " : " or ")
+    }
+
+    /// The one account whose paid credits carry this lane, now or from the next request on; nil when it
+    /// could be one of several, whose amounts would mislead.
+    public func creditsAccount(at now: Date) -> AccountSnapshot? {
+        guard let reserve = reserve(at: now), reserve.kind == .billing || reserve.kind == .credits,
+              reserve.accounts.count == 1 else { return nil }
+        return reserve.accounts.first
+    }
+
+    /// Why no credits carry an exhausted lane although an account may have some; nil when that is not so.
+    public func creditsObstacle(at now: Date, label: (AccountSnapshot) -> String) -> (account: AccountSnapshot, text: String)? {
+        guard isExhausted(at: now), reserve(at: now) == nil else { return nil }
+        if let account = unconfiguredCreditAccounts.first(where: { !$0.isStale(at: now) }) {
+            return (account, "\(label(account)) has credits, but TeamClaude is not allowed to use them.")
+        }
+        if let account = accounts.first(where: \.isSpendCapped), let credits = account.extraUsageInfo {
+            return (account, "\(label(account)) reached its credits cap (\(credits.spendText(at: now))).")
+        }
+        if let account = accounts.first(where: { $0.extraUsageInfo?.creditsUnconfirmed(at: now) == true }),
+           let credits = account.extraUsageInfo {
+            return (account, "\(label(account)) had no credits \(credits.whenRead(at: now)). "
+                    + "TeamClaude has not read them again since.")
+        }
+        return nil
+    }
+
     /// Accounts in this lane with extra usage enabled upstream, but not opted in on TeamClaude.
     public var unconfiguredCreditAccounts: [AccountSnapshot] {
         accounts.filter { $0.extraUsageInfo?.state == .availableNotArmed }

@@ -102,7 +102,7 @@ extension AppModel {
                     let fresh = !account.isStale(at: now)
                     let liveBilling = isLiveBilling(account)
                     var color = NSColor(hex: identity.color)
-                    if liveBilling {
+                    if isOnCredits(account) {
                         color = .systemOrange
                     } else {
                         switch account.tier(at: now, full: account.effectiveThreshold(proxyThreshold: proxy.threshold)) {
@@ -128,14 +128,14 @@ extension AppModel {
                     let routedIdentity = routedAccount.map { identity($0.id) }
                     let allExhausted = lane?.isExhausted(at: now) == true
                     let anyBilling = lane?.billingAccounts.contains { isLiveBilling($0) } ?? false
-                    let anyPaidFallback = lane?.paidFallbackAccounts.contains { isLivePaidFallback($0) } ?? false
+                    let hasReserve = proxy.up && lane?.reserve(at: now) != nil
                     let weeklyUsed = lane?.weeklyUsed(at: now)
                     let fraction = allExhausted ? 1.0 : weeklyUsed.map { $0 / 100 }
                     let runOutState = lane.flatMap { runOutByID[$0.id]?.runOut?.state }
                     let color: NSColor
                     if weeklyUsed == nil {
                         color = .tertiaryLabelColor
-                    } else if anyBilling || (allExhausted && anyPaidFallback) {
+                    } else if anyBilling || hasReserve {
                         color = .systemOrange
                     } else if allExhausted || runOutState == .critical {
                         color = .systemRed
@@ -174,42 +174,30 @@ extension AppModel {
     var statusTitle: NSAttributedString {
         let title = NSMutableAttributedString(attributedString: accountsTitle)
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        // Money going out shows in every run-out mode, in place of a run-out that credits have overtaken.
+        if let reserve, reserve.kind == .billing || reserve.kind == .credits {
+            let text = creditsAccount?.extraUsageInfo?.menuBarText(at: now) ?? "credits"
+            let tag = menuBarRunOutMode == .claudeOnly ? "" : "Cl "
+            title.append(NSAttributedString(string: " \(tag)\(text)",
+                                            attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
+            return title
+        }
         switch menuBarRunOutMode {
         case .off:
             break
         case .claudeOnly:
-            if proxy.up, let claudeLane = lanes.first(where: { $0.provider == .claude }),
-               let billing = claudeLane.billingAccounts.first(where: { !$0.isStale(at: now) }) {
-                let tag = (billing.extraUsageInfo?.hasSpend == true ? billing.extraUsageInfo?.formattedCompactUsed : nil)
-                    ?? "paid"
-                title.append(NSAttributedString(string: " " + tag,
-                                                attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
-            } else if let runOut {
-                let paidFallback = proxy.up && (lanes.first { $0.provider == .claude }?.paidFallbackAccounts
-                    .contains { !$0.isStale(at: now) } ?? false)
-                let isOut = runOut.at.map { $0 <= now } ?? false
-                let text = isOut && paidFallback ? "paid" : runOutLabel(runOut)
-                let color = isOut && paidFallback ? NSColor.systemOrange : runOut.state.nsColor
-                title.append(NSAttributedString(string: " " + text,
-                                                attributes: [.font: font, .foregroundColor: color]))
+            if let runOut {
+                title.append(NSAttributedString(string: " " + runOutLabel(runOut, in: lanes.first { $0.provider == .claude }),
+                                                attributes: [.font: font, .foregroundColor: reserve == nil
+                                                    ? runOut.state.nsColor : .systemOrange]))
             }
         case .earliest:
-            if proxy.up,
-               let billingLane = lanes.first(where: { $0.billingAccounts.contains { !$0.isStale(at: now) } }),
-               let billing = billingLane.billingAccounts.first(where: { !$0.isStale(at: now) }) {
-                let label = (billing.extraUsageInfo?.hasSpend == true ? billing.extraUsageInfo?.formattedCompactUsed : nil)
-                    ?? "paid"
-                let text = " \(shortTag(for: billingLane)) \(label)"
+            if let bottleneck = globalRunOut.bottleneck, let runOut = bottleneck.runOut {
+                let text = " \(shortTag(for: bottleneck.lane)) \(runOutLabel(runOut, in: bottleneck.lane))"
+                let hasReserve = proxy.up && bottleneck.lane.reserve(at: now) != nil
                 title.append(NSAttributedString(string: text,
-                                                attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
-            } else if let bottleneck = globalRunOut.bottleneck, let runOut = bottleneck.runOut {
-                let paidFallback = proxy.up && bottleneck.lane.paidFallbackAccounts.contains { !$0.isStale(at: now) }
-                let isOut = runOut.at.map { $0 <= now } ?? false
-                let label = isOut && paidFallback ? "paid" : runOutLabel(runOut)
-                let color: NSColor = isOut && paidFallback ? .systemOrange : runOut.state.nsColor
-                let text = " \(shortTag(for: bottleneck.lane)) \(label)"
-                title.append(NSAttributedString(string: text,
-                                                attributes: [.font: font, .foregroundColor: color]))
+                                                attributes: [.font: font, .foregroundColor: hasReserve
+                                                    ? .systemOrange : runOut.state.nsColor]))
             } else if globalRunOut.state == .lasts {
                 title.append(NSAttributedString(string: " ✓",
                                                 attributes: [.font: font, .foregroundColor: NSColor.systemGreen]))
@@ -219,9 +207,35 @@ extension AppModel {
     }
 
     /// "Thu 15:40", "out", or a check mark when the lane lasts well past the target.
-    func runOutLabel(_ runOut: PoolRunOut) -> String {
-        if let at = runOut.at, at <= now { return "out" }
+    func runOutLabel(_ runOut: PoolRunOut, in lane: CapacityLane?) -> String {
+        if let at = runOut.at, at <= now {
+            switch proxy.up ? lane?.reserve(at: now)?.kind : nil {
+            case .billing, .credits: return "credits"
+            case .unreadCredits: return "credits?"
+            case .includedQuota: return "low"
+            case nil: return "out"
+            }
+        }
         return runOut.shownDate(now: now).map(Format.dayTime) ?? "✓"
+    }
+
+    /// A lane's state for tooltips. A spent pool is not out while credits carry it.
+    func laneSentence(_ lane: CapacityLane, _ runOut: PoolRunOut) -> String {
+        let title = lane.kind.isPooled ? "\(lane.title) pool" : lane.title
+        let sentence = runOutSentence(runOut, laneTitle: title)
+        guard proxy.up, let reserve = lane.reserve(at: now) else { return sentence }
+        let name = CapacityLane.names(of: reserve) { identity($0.id).label }
+        let figures = lane.creditsAccount(at: now)?.extraUsageInfo.map { " (\($0.spendText(at: now)))" } ?? ""
+        switch reserve.kind {
+        case .billing:
+            let use = "running on the credits of \(name)\(figures)"
+            // One account can bill while another still has included quota.
+            return lane.isExhausted(at: now) ? "\(title): included quota spent, \(use)" : "\(title): \(use). \(sentence)"
+        case .credits: return "\(title): included quota spent, credits ready on \(name)\(figures)"
+        case .unreadCredits:
+            return "\(title): included quota spent. TeamClaude tries the credits of \(name) next and has not read them yet"
+        case .includedQuota: return "\(title): past its switch thresholds, \(name) still has included quota"
+        }
     }
 
     /// One line on a lane's work-week run-out, for tooltips.
@@ -303,9 +317,10 @@ extension AppModel {
                     return "\(identity.label) \(shown(last))% at \(Format.time(fetched))"
                 }
                 var suffix = ""
-                if isLiveBilling(account) {
-                    let spend = account.extraUsageInfo?.compactSpendSummary.map { " \($0)" } ?? ""
-                    suffix = " (billing\(spend))"
+                if let xu = account.extraUsageInfo, isLive(account), let status = xu.creditsStatus(at: now),
+                   isOnCredits(account) || xu.state == .spendCapped
+                    || xu.creditsUnconfirmed(at: now) {
+                    suffix = xu.creditsUnconfirmed(at: now) ? " (\(status))" : " (\(status), \(xu.spendText(at: now)))"
                 } else if account.routing {
                     suffix = " (routing)"
                 } else if isLivePaidFallback(account) {
@@ -322,8 +337,7 @@ extension AppModel {
         }
         for entry in globalRunOut.lanes {
             guard let r = entry.runOut, r.state != .idle else { continue }
-            let title = entry.lane.kind.isPooled ? "\(entry.lane.title) pool" : entry.lane.title
-            lines.append(runOutSentence(r, laneTitle: title))
+            lines.append(laneSentence(entry.lane, r))
         }
         for signIn in signIns where signIn.stage(at: now) > .ok {
             lines.append("\(signInLabel(signIn)): \(signIn.headline(now: now).lowercased())")

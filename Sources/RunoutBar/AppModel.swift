@@ -773,6 +773,30 @@ final class AppModel {
         isLive(account) && account.hasPaidFallback
     }
 
+    /// What keeps the Claude pool going past its limits, if anything.
+    var reserve: (kind: CapacityLane.Reserve, accounts: [AccountSnapshot])? {
+        guard proxy.up else { return nil }
+        return lanes.first { $0.provider == .claude }?.reserve(at: now)
+    }
+
+    /// The one account whose paid credits carry the Claude pool, now or from the next request on.
+    var creditsAccount: AccountSnapshot? {
+        guard proxy.up else { return nil }
+        return lanes.first { $0.provider == .claude }?.creditsAccount(at: now)
+    }
+
+    /// Whether paid credits keep this account serving, so that it is neither empty nor blocked.
+    func isOnCredits(_ account: AccountSnapshot) -> Bool {
+        guard let reserve, reserve.kind == .billing || reserve.kind == .credits else { return false }
+        return reserve.accounts.contains { $0.id == account.id && $0.extraUsageInfo?.state != .unread }
+    }
+
+    /// Why no credits carry a spent Claude pool although an account may have some.
+    var creditsObstacle: (account: AccountSnapshot, text: String)? {
+        guard proxy.up else { return nil }
+        return lanes.first { $0.provider == .claude }?.creditsObstacle(at: now) { identity($0.id).label }
+    }
+
     /// An account's windows, one per line, for a tooltip.
     func windowsSummary(_ account: AccountSnapshot) -> String {
         let label = identity(account.id).label
@@ -810,20 +834,16 @@ final class AppModel {
             lines.append(line)
         }
         if let xu = account.extraUsageInfo {
-            let spend = xu.compactSpendSummary.map { " · \($0)" } ?? ""
+            let spend = " · \(xu.spendText(at: now))"
             if isLive(account) {
-                switch xu.state {
-                case .billing: lines.append("Extra usage: billing now\(spend)")
-                case .spendCapped: lines.append("Extra usage: spend cap reached\(spend)")
-                case .outOfCredits:
-                    let label = xu.billingUnavailable && xu.disabledReason != "out_of_credits"
-                        ? "billing error" : "out of credits"
-                    lines.append("Extra usage: \(label)\(spend)")
-                case .armed: lines.append("Extra usage: fallback ready\(spend)")
-                case .availableNotArmed:
-                    lines.append("Extra usage: credits available upstream (not enabled in TeamClaude)")
-                case .off where xu.hasSpend: lines.append("Extra usage: off\(spend)")
-                case .off: break
+                if xu.creditsUnconfirmed(at: now) {
+                    lines.append("Credits: \(xu.creditsStatus(at: now) ?? "")\(spend)")
+                    lines.append("Credits added since do not show here, and TeamClaude does not use them until a usage "
+                                 + "check succeeds.")
+                } else if let status = xu.creditsStatus(at: now) {
+                    lines.append("Credits: \(status)\(spend)")
+                } else if xu.hasSpend {
+                    lines.append("Credits: off\(spend)")
                 }
             } else if xu.allowed {
                 let cap = xu.formattedCompactCap.map { " · cap \($0)" } ?? ""

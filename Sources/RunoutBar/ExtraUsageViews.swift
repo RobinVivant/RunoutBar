@@ -17,10 +17,6 @@ struct ExtraUsageCard: View {
 
     private var currencyCode: String { info.currency ?? "USD" }
 
-    private var zeroMoney: String {
-        Format.money(0, currency: info.currency, exponent: info.exponent)
-    }
-
     private func presetLabel(_ value: Double?) -> String {
         guard let value else { return "None" }
         return Format.money(value, currency: info.currency, exponent: info.exponent, compact: true)
@@ -110,7 +106,7 @@ struct ExtraUsageCard: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("Extra usage").font(.system(size: 12, weight: .semibold))
-            Text(info.formattedUsed ?? zeroMoney)
+            Text(info.formattedUsed ?? "—")
                 .font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(headlineColor)
             Spacer(minLength: 4)
@@ -130,9 +126,13 @@ struct ExtraUsageCard: View {
         }
         switch info.state {
         case .billing:
-            return Pill(text: "Billing", color: Palette.red, symbol: "dollarsign.circle.fill")
+            return Pill(text: "On credits", color: Palette.amber, symbol: "dollarsign.circle.fill")
         case .spendCapped:
             return Pill(text: "Cap reached", color: Palette.amber, symbol: "creditcard.fill")
+        case .unread:
+            return Pill(text: "Not read yet", color: Palette.amber, symbol: "creditcard")
+        case .outOfCredits where info.creditsUnconfirmed(at: model.now):
+            return Pill(text: "Unknown", color: Palette.amber, symbol: "questionmark.circle")
         case .outOfCredits:
             let label = info.billingUnavailable && info.disabledReason != "out_of_credits"
                 ? "Billing error" : "Out of credits"
@@ -149,6 +149,10 @@ struct ExtraUsageCard: View {
     }
 
     private var capSubtitle: String {
+        if let note = info.agedNote(at: model.now) {
+            return ["as read \(note)", info.formattedCompactCap.map { "cap \($0)" }].compactMap { $0 }
+                .joined(separator: " · ")
+        }
         if let cap = info.formattedCap {
             return "cap \(cap)"
         }
@@ -159,17 +163,17 @@ struct ExtraUsageCard: View {
     }
 
     private var headlineColor: Color {
-        guard isLive else { return .secondary }
-        if info.state == .billing || info.state == .outOfCredits { return Palette.red }
-        if info.state == .spendCapped { return Palette.amber }
+        guard isLive, !info.creditsUnconfirmed(at: model.now) else { return .secondary }
+        if info.state == .outOfCredits { return Palette.red }
+        if info.state == .billing || info.state == .spendCapped { return Palette.amber }
         if info.hasSpend { return Palette.amber }
         return .primary
     }
 
     private var barColor: Color {
         guard isLive else { return .secondary }
-        if info.state == .billing || info.state == .spendCapped || info.state == .outOfCredits { return Palette.red }
-        if (info.capFraction ?? 0) >= 0.8 { return Palette.amber }
+        if info.state == .spendCapped || info.state == .outOfCredits { return Palette.red }
+        if info.state == .billing || (info.capFraction ?? 0) >= 0.8 { return Palette.amber }
         return Color.accentColor
     }
 
@@ -181,8 +185,15 @@ struct ExtraUsageCard: View {
                 Callout(symbol: "clock", color: .secondary,
                         text: "Live billing status unavailable while \(reason).")
             } else if info.state == .billing {
-                Callout(symbol: "dollarsign.circle.fill", color: Palette.red,
+                Callout(symbol: "dollarsign.circle.fill", color: Palette.amber,
                         text: "Serving on paid extra usage now. TeamClaude switches back once any Claude account resets.")
+            } else if info.creditsUnconfirmed(at: model.now) {
+                Callout(symbol: "questionmark.circle.fill", color: Palette.amber,
+                        text: "No credits \(info.whenRead(at: model.now)), and no usage check has succeeded "
+                            + "since. TeamClaude does not use credits added later until one does.")
+            } else if info.state == .unread {
+                Callout(symbol: "creditcard", color: .secondary,
+                        text: "TeamClaude has not read this account's spending yet. It may use the credits.")
             } else if info.state == .outOfCredits {
                 let text = info.billingUnavailable && info.disabledReason != "out_of_credits"
                     ? "Anthropic returned a billing error; paid fallback is paused until credits are restored."
