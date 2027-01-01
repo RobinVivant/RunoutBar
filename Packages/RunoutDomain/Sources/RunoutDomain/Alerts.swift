@@ -162,28 +162,29 @@ public enum Alerts {
         if !claudeTiers.isEmpty, claudeTiers.allSatisfy({ $0 != nil }) {
             let exhausted = claudeTiers.allSatisfy { $0 == .full }
             if !first, exhausted, !state.exhausted {
-                let fallbacks = claudeSubs.filter(\.hasPaidFallback).map { label($0.id) }
                 let pool = CapacityLane.build(accounts: claudeSubs, proxyThreshold: threshold) { $0.id }.first
                 let reserve = proxyUp ? pool?.reserve(at: now) : nil
-                if let reserve, reserve.kind == .includedQuota {
-                    notices.append(Notice(title: "Claude nearly spent",
-                                          body: "Every account is past its switch threshold; \(label(reserve.account.id)) "
-                                              + "still has included quota.",
-                                          category: .poolExhausted, interruption: .active))
-                } else if let reserve, reserve.kind == .unreadCredits {
-                    notices.append(Notice(title: "Included Claude quota spent",
-                                          body: "TeamClaude tries the credits of \(label(reserve.account.id)) next; "
-                                              + "it has not read them yet.",
-                                          category: .poolExhausted, interruption: .timeSensitive))
-                } else if fallbacks.isEmpty {
-                    notices.append(Notice(title: "No Claude capacity left",
-                                          body: "Every Claude account is past its limit.",
-                                          category: .poolExhausted, interruption: .timeSensitive))
-                } else {
-                    notices.append(Notice(title: "Included Claude quota spent",
-                                          body: "Falling back to paid extra usage on \(fallbacks.joined(separator: ", ")).",
-                                          category: .poolExhausted, interruption: .timeSensitive))
+                let name = reserve.map { label($0.account.id) } ?? ""
+                let title: String, body: String
+                switch reserve?.kind {
+                case .billing:
+                    title = "Included Claude quota spent"
+                    body = "Running on the paid extra usage of \(name)."
+                case .credits:
+                    title = "Included Claude quota spent"
+                    body = "The next requests go on the paid extra usage of \(name)."
+                case .unreadCredits:
+                    title = "Included Claude quota spent"
+                    body = "TeamClaude tries the credits of \(name) next; it has not read them yet."
+                case .includedQuota:
+                    title = "Claude nearly spent"
+                    body = "Every account is past its switch threshold; \(name) still has included quota."
+                case nil:
+                    title = "No Claude capacity left"
+                    body = "Every Claude account is past its limit."
                 }
+                notices.append(Notice(title: title, body: body, category: .poolExhausted,
+                                      interruption: reserve?.kind == .includedQuota ? .active : .timeSensitive))
             }
             state.exhausted = exhausted
         }
@@ -230,7 +231,8 @@ public enum Alerts {
                     billing.insert(account.id)
                     if !first, hadBillingBaseline, !wasBilling {
                         notices.append(Notice(title: "\(name) — extra usage billing",
-                                              body: "Included Claude quota is spent; now billing extra usage\(spendNote).",
+                                              body: (state.exhausted ? "Included Claude quota is spent; now billing"
+                                                  : "Now billing") + " extra usage\(spendNote).",
                                               category: .extraUsage, interruption: .timeSensitive, accountID: account.id))
                     }
                 } else {
@@ -255,9 +257,10 @@ public enum Alerts {
                     capped.remove(account.id)
                 }
 
-                if nowOutOfCredits, account.extraUsageInfo?.billingUnavailable != true,
-                   account.extraUsageInfo?.isAged(at: now) == true {
-                    // An old answer is not news, and does not end an announced state either.
+                let unconfirmed = account.extraUsageInfo?.creditsUnconfirmed(at: now) == true
+                if unconfirmed, account.extraUsageInfo?.isAged(at: now) == true || !(wasBilling || wasOutOfCredits) {
+                    // An old answer is not news, and neither is an undated one unless billing was seen to end.
+                    // It does not end an announced state either.
                 } else if nowOutOfCredits {
                     outOfCredits.insert(account.id)
                     if !first, hadCreditsBaseline, !wasOutOfCredits {
@@ -267,6 +270,8 @@ public enum Alerts {
                             : "\(name) — extra usage out of credits"
                         let body = billingErr
                             ? "Anthropic returned a billing error\(spendNote); paid fallback is paused."
+                            : unconfirmed
+                            ? "TeamClaude found no extra-usage credits when it last read them\(spendNote)."
                             : "Org or account extra-usage credits are empty\(spendNote); only included quota is served."
                         notices.append(Notice(title: title, body: body,
                                               category: .extraUsage, interruption: .timeSensitive, accountID: account.id))
@@ -393,7 +398,7 @@ public enum Alerts {
             }
             // A spent pool with a reserve is not out. It is announced if the reserve ends while it is still spent.
             if newState == .critical, let at = entry.runOut?.at, at <= now, entry.lane.reserve(at: now) != nil {
-                nextStates[entry.id] = state.runwayStates?[entry.id] ?? .short
+                nextStates[entry.id] = min(state.runwayStates?[entry.id] ?? .short, .short)
                 continue
             }
             nextStates[entry.id] = newState

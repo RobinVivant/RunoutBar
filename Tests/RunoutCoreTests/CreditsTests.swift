@@ -211,6 +211,9 @@ import Testing
         let (_, serving, lane) = try lane(Reading(onCredits: true, cap: 0, spend: unspent))
         #expect(serving.state == .billing)
         #expect(lane.reserve(at: now)?.kind == .billing)
+        let (_, next, nextLane) = try self.lane(Reading(fallbackTier: "paid", cap: 0, spend: unspent))
+        #expect(next.state == .armed)
+        #expect(nextLane.reserve(at: now)?.kind == .credits)
         let (_, spent, _) = try self.lane(Reading(onCredits: true, cap: 0))
         #expect(spent.state == .spendCapped)
     }
@@ -232,6 +235,12 @@ import Testing
         #expect(credits(999_000, 10_000).menuBarText(at: now) == "$9,990.00/$10k")
         #expect(credits(4_210, 1_250).menuBarText(at: now) == "$42/$1,250.00")
         #expect(credits(50_000, 500).menuBarText(at: now) == "$500/$500")
+        #expect(credits(99_999, 1_000).menuBarText(at: now) == "$999.99/$1k")
+        #expect(credits(2_525, 25.25).compactSpendSummary == "$25.25 / $25.25")
+        #expect(credits(1_249_999, 12_500).menuBarText(at: now) == "$12,499.99/$12.5k")
+        let dinar = ExtraUsage(enabled: true, usedMinor: 5_124, currency: "KWD", exponent: 3, allowed: true,
+                               active: true, maxSpend: 5.125, readAt: now)
+        #expect(dinar.spendText(at: now) == "5.124 KWD / 5.125 KWD")
     }
 
     @Test func notificationsAgreeWithTheCredits() throws {
@@ -246,8 +255,9 @@ import Testing
             let result = Alerts.evaluate(accounts: lane.accounts, proxyUp: true, latestTeamClaude: nil,
                                          installedTeamClaude: nil, previous: before, now: now, label: { _ in "Ada" },
                                          globalRunOut: global, preferences: preferences)
-            return (result.state, result.notices.map(\.title))
+            return (result.state, result.notices.map { "\($0.title): \($0.body)" })
         }
+        func says(_ notices: [String], _ text: String) -> Bool { notices.contains { $0.contains(text) } }
         var calm = AlertState()
         calm.runwayStates = ["claude": .lasts]
         calm.billingAccounts = []
@@ -255,23 +265,54 @@ import Testing
         calm.spendCappedAccounts = []
 
         let (carried, billing) = notices(try lane(Reading(onCredits: true, fallbackTier: "paid")).lane, before: calm)
-        #expect(billing.contains("Ada — extra usage billing"))
-        #expect(!billing.contains("Claude runway critical"))
+        #expect(says(billing, "Ada — extra usage billing"))
+        #expect(!says(billing, "Claude runway critical"))
         // The reserve ends while the pool is still spent: now it is out.
         let cap = #"{"enabled": true, "usedMinor": 50000, "limitMinor": null, "currency": "USD", "exponent": 2}"#
         let (_, capped) = notices(try lane(Reading(spend: cap)).lane, before: carried)
-        #expect(capped.contains("Claude runway critical"))
+        #expect(says(capped, "Claude runway critical"))
 
         let (_, old) = notices(try lane(Reading(spend: Self.noCredits, creditsReadAgo: 3 * 3600)).lane, before: calm)
-        #expect(!old.contains("Ada — extra usage out of credits"))
+        #expect(!says(old, "Ada — extra usage out of credits"))
         let (_, recent) = notices(try lane(Reading(spend: Self.noCredits)).lane, before: calm)
-        #expect(recent.contains("Ada — extra usage out of credits"))
+        #expect(says(recent, "Ada — extra usage out of credits"))
 
         let (_, low) = notices(try lane(Reading(fallbackTier: "free", weekly: 0.99)).lane, before: calm)
-        #expect(low.contains("Claude nearly spent"))
-        #expect(!low.contains("No Claude capacity left"))
+        #expect(says(low, "Claude nearly spent"))
+        #expect(!says(low, "No Claude capacity left"))
         let (_, unread) = notices(try lane(Reading(fallbackTier: "paid", spend: nil)).lane, before: calm)
-        #expect(unread.contains("Included Claude quota spent"))
+        #expect(says(unread, "Included Claude quota spent"))
+
+        // Serving on credits before the amount is read, or under a cap of 0 with nothing spent.
+        let unspent = #"{"enabled": true, "usedMinor": 0, "limitMinor": null, "currency": "USD", "exponent": 2}"#
+        for reading in [Reading(onCredits: true, spend: nil), Reading(onCredits: true, cap: 0, spend: unspent)] {
+            let (_, serving) = notices(try lane(reading).lane, before: calm)
+            #expect(says(serving, "Running on the paid extra usage of Ada"))
+            #expect(!says(serving, "No Claude capacity left"))
+        }
+        // Credits are on, but TeamClaude names no fallback, as for a cordoned account.
+        let (_, barred) = notices(try lane(Reading()).lane, before: calm)
+        #expect(says(barred, "No Claude capacity left"))
+
+        // An undated refusal is news only when billing was seen to end, and says what it rests on.
+        let undated = try lane(Reading(spend: Self.noCredits, creditsReadAgo: nil)).lane
+        #expect(!says(notices(undated, before: calm).1, "credits"))
+        let ended = notices(undated, before: carried).1
+        #expect(says(ended, "no extra-usage credits when it last read them"))
+        #expect(!says(ended, "are empty"))
+
+        // A pool that was critical before its credits took over is still announced once they end.
+        var critical = calm
+        critical.runwayStates = ["claude": .critical]
+        let (resumed, _) = notices(try lane(Reading(onCredits: true, fallbackTier: "paid")).lane, before: critical)
+        #expect(says(notices(try lane(Reading(spend: cap)).lane, before: resumed).1, "Claude runway critical"))
+
+        // One account bills while the other has quota left.
+        var partly = try lane(Reading(onCredits: true, fallbackTier: "paid")).lane
+        partly.accounts[1].windows[0].used = 40
+        let one = Alerts.evaluate(accounts: partly.accounts, proxyUp: true, latestTeamClaude: nil,
+                                  installedTeamClaude: nil, previous: calm, now: now, label: { _ in "Ada" })
+        #expect(one.notices.contains { $0.body.hasPrefix("Now billing extra usage") })
     }
 
     @Test func aSuccessfulUsageCheckDatesTheSpending() throws {

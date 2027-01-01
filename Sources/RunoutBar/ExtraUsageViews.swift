@@ -164,16 +164,16 @@ struct ExtraUsageCard: View {
 
     private var headlineColor: Color {
         guard isLive, !info.creditsUnconfirmed(at: model.now) else { return .secondary }
-        if info.state == .billing || info.state == .outOfCredits { return Palette.red }
-        if info.state == .spendCapped { return Palette.amber }
+        if info.state == .outOfCredits { return Palette.red }
+        if info.state == .billing || info.state == .spendCapped { return Palette.amber }
         if info.hasSpend { return Palette.amber }
         return .primary
     }
 
     private var barColor: Color {
         guard isLive else { return .secondary }
-        if info.state == .billing || info.state == .spendCapped || info.state == .outOfCredits { return Palette.red }
-        if (info.capFraction ?? 0) >= 0.8 { return Palette.amber }
+        if info.state == .spendCapped || info.state == .outOfCredits { return Palette.red }
+        if info.state == .billing || (info.capFraction ?? 0) >= 0.8 { return Palette.amber }
         return Color.accentColor
     }
 
@@ -185,7 +185,7 @@ struct ExtraUsageCard: View {
                 Callout(symbol: "clock", color: .secondary,
                         text: "Live billing status unavailable while \(reason).")
             } else if info.state == .billing {
-                Callout(symbol: "dollarsign.circle.fill", color: Palette.red,
+                Callout(symbol: "dollarsign.circle.fill", color: Palette.amber,
                         text: "Serving on paid extra usage now. TeamClaude switches back once any Claude account resets.")
             } else if info.creditsUnconfirmed(at: model.now) {
                 Callout(symbol: "questionmark.circle.fill", color: Palette.amber,

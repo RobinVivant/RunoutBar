@@ -70,8 +70,8 @@ struct UsageTab: View {
             if section.provider == .codex && model.codexRoutingError != nil { return "Check Sources" }
             if section.provider == .claude, let credits = model.creditsAccount, let xu = credits.extraUsageInfo {
                 let lead = xu.state == .billing ? "On credits" : "Credits"
-                return ["\(lead) → \(model.identity(credits.id).label)", 
-                        xu.agedNote(at: model.now) == nil ? xu.compactSpendSummary : nil].compactMap { $0 }
+                return ["\(lead) → \(model.identity(credits.id).label)",
+                        xu.readNote(at: model.now) == nil ? xu.compactSpendSummary : nil].compactMap { $0 }
                     .joined(separator: " · ")
             }
             let routed = section.accounts.first(where: \.routing).map { "Routing → \(model.identity($0.id).label)" }
@@ -321,7 +321,7 @@ struct RunwayCard: View {
     private func statusView(_ entry: LaneRunOut) -> some View {
         if model.proxy.up, let credits = entry.lane.creditsAccount(at: model.now) {
             let xu = credits.extraUsageInfo
-            Text((xu?.agedNote(at: model.now) == nil ? xu?.formattedCompactUsed : nil) ?? "credits")
+            Text((xu?.readNote(at: model.now) == nil ? xu?.formattedCompactUsed : nil) ?? "credits")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Palette.amber)

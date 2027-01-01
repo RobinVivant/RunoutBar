@@ -381,7 +381,8 @@ public enum TeamClaudeStatus {
 
     /// When the spending was read. Only a usage check reads it, while the limits also follow traffic, so
     /// their times do not count. The proxy does not date the spending itself; the banked resets come from
-    /// the same check and are dated.
+    /// the same check and are dated. That is an estimate: a read of the resets alone, or a check whose answer
+    /// left the spending out, looks the same here.
     static func spendReadAt(quota: JSONValue, probe: JSONValue?) -> Date? {
         if probe?["status"]?.string == "ok", let probed = probe?["lastProbedAt"]?.string.flatMap(isoDate) {
             return probed

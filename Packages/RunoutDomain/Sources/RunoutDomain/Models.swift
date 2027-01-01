@@ -71,7 +71,8 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
     /// False when TeamClaude holds no spending reading, as after its restart: nothing is known about the
     /// amount or about whether credits are on.
     public var isRead: Bool
-    /// When the spending was last read from Anthropic, which can be long before the limits were; nil when unknown.
+    /// When the spending was last read from Anthropic, which can be long before the limits were; nil when
+    /// unknown. An estimate: TeamClaude does not date the spending itself.
     public var readAt: Date?
 
     public init(enabled: Bool = false, usedMinor: Double? = nil, limitMinor: Double? = nil,
@@ -160,11 +161,17 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
 
     public var isSpendCapped: Bool { spendCappedByProxy || isLocalCapReached || isUpstreamCapReached }
 
+    /// The cap stops paid use. TeamClaude stops at a cap of 0 only once something was spent, so until then its
+    /// word that it serves, or will serve, on credits counts.
+    private var capBinds: Bool {
+        spendCappedByProxy || (isSpendCapped && (hasSpend || !(active || fallbackTier == "paid")))
+    }
+
     /// True when Anthropic reports org/account credits are empty or TeamClaude paused the account on a billing error.
     public var isOutOfCredits: Bool { billingUnavailable || disabledReason == "out_of_credits" }
 
     public var canServePaidFallback: Bool {
-        enabled && allowed && !isSpendCapped && !isOutOfCredits
+        enabled && allowed && !capBinds && !isOutOfCredits
     }
 
     /// Share of the effective spend cap used, 0 to 1, or nil when uncapped or the amount is unknown.
@@ -178,8 +185,7 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
         if spendCappedByProxy { return .spendCapped }
         if isOutOfCredits && (allowed || billingUnavailable) { return .outOfCredits }
         // TeamClaude can keep its "serving" mark on an account that has just reached the cap.
-        // A cap of 0 binds there only once something was spent, so its mark counts until then.
-        if isSpendCapped && !(active && !hasSpend) { return .spendCapped }
+        if capBinds { return .spendCapped }
         if active && !isOutOfCredits { return .billing }
         if enabled && allowed { return .armed }
         if !isRead && allowed { return .unread }
@@ -202,19 +208,25 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
     /// The cap in short form where that is exact ("$10k", "$500"), else in full ("$25.25"): a rounded cap
     /// could read as reached.
     public var formattedCompactCap: String? {
-        effectiveCapMajor.map { cap in
-            let step: Double = cap >= 1_000_000 ? 100_000 : cap >= 1_000 ? 100 : 1
-            let exact = cap < 10 || cap.truncatingRemainder(dividingBy: step) == 0
-            return Format.money(cap, currency: currency, exponent: exponent, compact: exact)
+        effectiveCapMajor.map {
+            Format.money($0, currency: currency, exponent: exponent, compact: shortened($0) == $0)
         }
     }
 
-    /// The short amount, in full when rounding would make it look like the cap.
+    /// The short amount, in full where rounding would move it to the other side of the cap or onto it.
     private var formattedUsedBesideCap: String? {
-        guard let used = usedMajor, let cap = effectiveCapMajor, used < cap,
-              formattedCompactUsed == Format.money(cap, currency: currency, exponent: exponent, compact: true)
+        guard let used = usedMajor, let cap = effectiveCapMajor,
+              (used >= cap) != (shortened(used) >= cap) || (used != cap && shortened(used) == shortened(cap))
         else { return formattedCompactUsed }
         return formattedUsed
+    }
+
+    /// The value that the short form of `Format.money` shows.
+    private func shortened(_ value: Double) -> Double {
+        let step: Double = value >= 1_000_000 ? 100_000 : value >= 1_000 ? 100 : 1
+        if value >= 10 || exponent == 0 { return (value / step).rounded() * step }
+        let scale = pow(10, Double(min(exponent, 2)))
+        return (value * scale).rounded() / scale
     }
 
     /// Human-readable spend summary, e.g. "$14.35 of $10,000.00" or "$0.00 spent · out of credits".
@@ -254,7 +266,7 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
     }
 
     /// The time beside an amount: "at 06:37" for an old one, "(undated)" when TeamClaude does not say.
-    private func readNote(at now: Date) -> String? {
+    public func readNote(at now: Date) -> String? {
         readAt == nil ? "(undated)" : agedNote(at: now)
     }
 
