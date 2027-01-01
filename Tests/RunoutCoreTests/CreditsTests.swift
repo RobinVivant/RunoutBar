@@ -206,6 +206,33 @@ import Testing
         #expect(warning(lane) == "Claude pool spent")
     }
 
+    @Test func aCordonedAccountHoldsNoCreditsReady() throws {
+        // TeamClaude reports it as out of quota, and names no fallback because it takes no new work.
+        let (ada, _, lane) = try lane(Reading())
+        #expect(!ada.hasPaidFallback)
+        #expect(lane.paidFallbackAccounts.isEmpty)
+        #expect(lane.reserve(at: now) == nil)
+    }
+
+    @Test func severalAccountsThatCouldPayNextAreAllNamed() throws {
+        var (_, _, lane) = try lane(Reading(fallbackTier: "paid"))
+        lane.accounts[1].extraUsageInfo = ExtraUsage(enabled: true, usedMinor: 100, allowed: true, maxSpend: 50,
+                                                     fallbackTier: "paid", readAt: now)
+        #expect(lane.reserve(at: now)?.accounts.map(\.id) == ["ada@example.com", "bob@example.com"])
+        // No single amount and cap stand for both.
+        #expect(lane.creditsAccount(at: now) == nil)
+        #expect(lane.creditsObstacle(at: now) { $0.id } == nil)
+        var calm = AlertState()
+        calm.runwayStates = [:]
+        let result = Alerts.evaluate(accounts: lane.accounts, proxyUp: true, latestTeamClaude: nil,
+                                     installedTeamClaude: nil, previous: calm, now: now,
+                                     label: { String($0.prefix(3)) })
+        #expect(result.notices.contains { $0.body == "The next requests go on the paid extra usage of ada or bob." })
+
+        lane.accounts[1].extraUsageInfo?.active = true
+        #expect(lane.creditsAccount(at: now)?.id == "bob@example.com")
+    }
+
     @Test func aZeroCapDoesNotHideServingBeforeAnythingIsSpent() throws {
         let unspent = #"{"enabled": true, "usedMinor": 0, "limitMinor": null, "currency": "USD", "exponent": 2}"#
         let (_, serving, lane) = try lane(Reading(onCredits: true, cap: 0, spend: unspent))
@@ -238,6 +265,9 @@ import Testing
         #expect(credits(99_999, 1_000).menuBarText(at: now) == "$999.99/$1k")
         #expect(credits(2_525, 25.25).compactSpendSummary == "$25.25 / $25.25")
         #expect(credits(1_249_999, 12_500).menuBarText(at: now) == "$12,499.99/$12.5k")
+        #expect(credits(1_050, 10.5).menuBarText(at: now) == "$10.50/$10.50")
+        #expect(credits(1_050, 10.49).menuBarText(at: now) == "$10.50/$10.49")
+        #expect(credits(2_575, 25.75).compactSpendSummary == "$25.75 / $25.75")
         let dinar = ExtraUsage(enabled: true, usedMinor: 5_124, currency: "KWD", exponent: 3, allowed: true,
                                active: true, maxSpend: 5.125, readAt: now)
         #expect(dinar.spendText(at: now) == "5.124 KWD / 5.125 KWD")

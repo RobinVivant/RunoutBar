@@ -209,24 +209,25 @@ public struct ExtraUsage: Codable, Sendable, Hashable {
     /// could read as reached.
     public var formattedCompactCap: String? {
         effectiveCapMajor.map {
-            Format.money($0, currency: currency, exponent: exponent, compact: shortened($0) == $0)
+            Format.money($0, currency: currency, exponent: exponent, compact: isExactInShortForm($0))
         }
     }
 
-    /// The short amount, in full where rounding would move it to the other side of the cap or onto it.
+    /// The short amount, in full where it is so near the cap that rounding could blur which one is larger.
     private var formattedUsedBesideCap: String? {
-        guard let used = usedMajor, let cap = effectiveCapMajor,
-              (used >= cap) != (shortened(used) >= cap) || (used != cap && shortened(used) == shortened(cap))
+        guard let used = usedMajor, let cap = effectiveCapMajor, !isExactInShortForm(used),
+              abs(used - cap) <= max(shortFormStep(used), shortFormStep(cap))
         else { return formattedCompactUsed }
         return formattedUsed
     }
 
-    /// The value that the short form of `Format.money` shows.
-    private func shortened(_ value: Double) -> Double {
-        let step: Double = value >= 1_000_000 ? 100_000 : value >= 1_000 ? 100 : 1
-        if value >= 10 || exponent == 0 { return (value / step).rounded() * step }
-        let scale = pow(10, Double(min(exponent, 2)))
-        return (value * scale).rounded() / scale
+    /// The smallest difference the short form of `Format.money` shows from 10 up.
+    private func shortFormStep(_ value: Double) -> Double {
+        value >= 1_000_000 ? 100_000 : value >= 1_000 ? 100 : 1
+    }
+
+    private func isExactInShortForm(_ value: Double) -> Bool {
+        value.truncatingRemainder(dividingBy: shortFormStep(value)) == 0 || (value < 10 && exponent <= 2)
     }
 
     /// Human-readable spend summary, e.g. "$14.35 of $10,000.00" or "$0.00 spent · out of credits".
@@ -671,7 +672,8 @@ public struct AccountSnapshot: Identifiable, Codable, Sendable, Hashable {
                                        "exhausted", "cordoned", "routing", "credential"].contains(unavailable) {
             return false
         }
-        return true
+        // An account past its limits serves on credits only where TeamClaude names that as its fallback.
+        return unavailable != "quota" || info.active || info.fallbackTier == "paid"
     }
 }
 

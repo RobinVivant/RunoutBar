@@ -74,6 +74,11 @@ struct UsageTab: View {
                         xu.readNote(at: model.now) == nil ? xu.compactSpendSummary : nil].compactMap { $0 }
                     .joined(separator: " · ")
             }
+            if section.provider == .claude, let reserve = model.reserve, reserve.accounts.count > 1,
+               reserve.kind == .billing || reserve.kind == .credits {
+                let count = "\(reserve.accounts.count) accounts"
+                return reserve.kind == .billing ? "On the credits of \(count)" : "Credits on \(count)"
+            }
             let routed = section.accounts.first(where: \.routing).map { "Routing → \(model.identity($0.id).label)" }
             let left = model.lanes.first { $0.provider == section.provider }?.weeklyLeft(at: model.now)
                 .map { "\(Int($0.rounded()))% wk left" }
@@ -90,7 +95,7 @@ struct UsageTab: View {
         if section.pooled {
             if !model.proxy.up { return Palette.red }
             if section.provider == .codex && model.codexRoutingError != nil { return Palette.amber }
-            if section.provider == .claude, model.creditsAccount != nil { return Palette.amber }
+            if section.provider == .claude, [.billing, .credits].contains(model.reserve?.kind) { return Palette.amber }
         }
         return .secondary
     }
@@ -319,8 +324,9 @@ struct RunwayCard: View {
 
     @ViewBuilder
     private func statusView(_ entry: LaneRunOut) -> some View {
-        if model.proxy.up, let credits = entry.lane.creditsAccount(at: model.now) {
-            let xu = credits.extraUsageInfo
+        if model.proxy.up, let reserve = entry.lane.reserve(at: model.now),
+           reserve.kind == .billing || reserve.kind == .credits {
+            let xu = entry.lane.creditsAccount(at: model.now)?.extraUsageInfo
             Text((xu?.readNote(at: model.now) == nil ? xu?.formattedCompactUsed : nil) ?? "credits")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
@@ -706,7 +712,7 @@ struct AccountRow: View {
            account.unavailable != nil || xu.state == .billing || xu.state == .outOfCredits {
             switch xu.state {
             case .billing where account.sessions > 0: return "\(account.sessions) active"
-            case .billing: return "serving on paid usage"
+            case .billing: return "paid use"
             // The pill beside it names the state.
             case .outOfCredits where xu.creditsUnconfirmed(at: model.now):
                 return "none \(xu.whenRead(at: model.now))"

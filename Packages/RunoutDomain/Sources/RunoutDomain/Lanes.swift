@@ -130,23 +130,27 @@ public struct CapacityLane: Identifiable, Sendable, Hashable {
     }
 
     /// The reserve TeamClaude draws on, by its own word on each account (`onExtraUsage`, `fallbackTier`);
-    /// nil while an account is below its limit and none bills, or when nothing is left.
-    public func reserve(at now: Date) -> (kind: Reserve, account: AccountSnapshot)? {
+    /// nil while an account is below its limit and none bills, or when nothing is left. It lists every
+    /// account the reserve can come from: TeamClaude does not say which of several it takes next.
+    public func reserve(at now: Date) -> (kind: Reserve, accounts: [AccountSnapshot])? {
         let fresh = accounts.filter { !$0.isStale(at: now) }
-        if let account = fresh.first(where: \.isBillingExtraUsage) { return (.billing, account) }
+        func on(_ tier: String) -> [AccountSnapshot] { fresh.filter { $0.extraUsageInfo?.fallbackTier == tier } }
+        let billing = fresh.filter(\.isBillingExtraUsage)
+        if !billing.isEmpty { return (.billing, billing) }
         guard isExhausted(at: now) else { return nil }
-        if let account = fresh.first(where: { $0.extraUsageInfo?.fallbackTier == "free" }) {
-            return (.includedQuota, account)
-        }
-        let paid = fresh.filter { $0.extraUsageInfo?.fallbackTier == "paid" }
-        if let account = paid.first(where: \.hasPaidFallback) { return (.credits, account) }
-        return paid.first { $0.extraUsageInfo?.state == .unread }.map { (.unreadCredits, $0) }
+        let included = on("free")
+        if !included.isEmpty { return (.includedQuota, included) }
+        let paid = on("paid").filter { $0.hasPaidFallback || $0.extraUsageInfo?.state == .unread }
+        if paid.isEmpty { return nil }
+        return (paid.contains(where: \.hasPaidFallback) ? .credits : .unreadCredits, paid)
     }
 
-    /// The account whose paid credits carry this lane, now or from the next request on.
+    /// The one account whose paid credits carry this lane, now or from the next request on; nil when it
+    /// could be one of several, whose amounts would mislead.
     public func creditsAccount(at now: Date) -> AccountSnapshot? {
-        guard let reserve = reserve(at: now), reserve.kind == .billing || reserve.kind == .credits else { return nil }
-        return reserve.account
+        guard let reserve = reserve(at: now), reserve.kind == .billing || reserve.kind == .credits,
+              reserve.accounts.count == 1 else { return nil }
+        return reserve.accounts.first
     }
 
     /// Why no credits carry an exhausted lane although an account may have some; nil when that is not so.

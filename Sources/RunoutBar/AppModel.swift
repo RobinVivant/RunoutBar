@@ -774,12 +774,12 @@ final class AppModel {
     }
 
     /// What keeps the Claude pool going past its limits, if anything.
-    var reserve: (kind: CapacityLane.Reserve, account: AccountSnapshot)? {
+    var reserve: (kind: CapacityLane.Reserve, accounts: [AccountSnapshot])? {
         guard proxy.up else { return nil }
         return lanes.first { $0.provider == .claude }?.reserve(at: now)
     }
 
-    /// The account whose paid credits carry the Claude pool, now or from the next request on.
+    /// The one account whose paid credits carry the Claude pool, now or from the next request on.
     var creditsAccount: AccountSnapshot? {
         guard proxy.up else { return nil }
         return lanes.first { $0.provider == .claude }?.creditsAccount(at: now)
@@ -787,7 +787,8 @@ final class AppModel {
 
     /// Whether paid credits keep this account serving, so that it is neither empty nor blocked.
     func isOnCredits(_ account: AccountSnapshot) -> Bool {
-        isLiveBilling(account) || creditsAccount?.id == account.id
+        guard let reserve, reserve.kind == .billing || reserve.kind == .credits else { return false }
+        return reserve.accounts.contains { $0.id == account.id && $0.extraUsageInfo?.state != .unread }
     }
 
     /// Why no credits carry a spent Claude pool although an account may have some.

@@ -175,9 +175,10 @@ extension AppModel {
         let title = NSMutableAttributedString(attributedString: accountsTitle)
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         // Money going out shows in every run-out mode, in place of a run-out that credits have overtaken.
-        if let credits = creditsAccount?.extraUsageInfo {
+        if let reserve, reserve.kind == .billing || reserve.kind == .credits {
+            let text = creditsAccount?.extraUsageInfo?.menuBarText(at: now) ?? "credits"
             let tag = menuBarRunOutMode == .claudeOnly ? "" : "Cl "
-            title.append(NSAttributedString(string: " \(tag)\(credits.menuBarText(at: now))",
+            title.append(NSAttributedString(string: " \(tag)\(text)",
                                             attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
             return title
         }
@@ -222,14 +223,16 @@ extension AppModel {
     func laneSentence(_ lane: CapacityLane, _ runOut: PoolRunOut) -> String {
         let title = lane.kind.isPooled ? "\(lane.title) pool" : lane.title
         let sentence = runOutSentence(runOut, laneTitle: title)
-        guard proxy.up, let reserve = lane.reserve(at: now), let xu = reserve.account.extraUsageInfo else { return sentence }
-        let name = identity(reserve.account.id).label
+        guard proxy.up, let reserve = lane.reserve(at: now) else { return sentence }
+        let name = reserve.accounts.map { identity($0.id).label }
+            .joined(separator: reserve.kind == .billing ? " and " : " or ")
+        let figures = lane.creditsAccount(at: now)?.extraUsageInfo.map { " (\($0.spendText(at: now)))" } ?? ""
         switch reserve.kind {
         case .billing:
-            let use = "running on the credits of \(name) (\(xu.spendText(at: now)))"
+            let use = "running on the credits of \(name)\(figures)"
             // One account can bill while another still has included quota.
             return lane.isExhausted(at: now) ? "\(title): included quota spent, \(use)" : "\(title): \(use). \(sentence)"
-        case .credits: return "\(title): included quota spent, credits ready on \(name) (\(xu.spendText(at: now)))"
+        case .credits: return "\(title): included quota spent, credits ready on \(name)\(figures)"
         case .unreadCredits:
             return "\(title): included quota spent. TeamClaude tries the credits of \(name) next and has not read them yet"
         case .includedQuota: return "\(title): past its switch thresholds, \(name) still has included quota"
@@ -316,7 +319,7 @@ extension AppModel {
                 }
                 var suffix = ""
                 if let xu = account.extraUsageInfo, isLive(account), let status = xu.creditsStatus(at: now),
-                   xu.state == .billing || account.id == creditsAccount?.id || xu.state == .spendCapped
+                   isOnCredits(account) || xu.state == .spendCapped
                     || xu.creditsUnconfirmed(at: now) {
                     suffix = xu.creditsUnconfirmed(at: now) ? " (\(status))" : " (\(status), \(xu.spendText(at: now)))"
                 } else if account.routing {

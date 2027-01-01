@@ -164,7 +164,7 @@ public enum Alerts {
             if !first, exhausted, !state.exhausted {
                 let pool = CapacityLane.build(accounts: claudeSubs, proxyThreshold: threshold) { $0.id }.first
                 let reserve = proxyUp ? pool?.reserve(at: now) : nil
-                let name = reserve.map { label($0.account.id) } ?? ""
+                let name = reserve.map { $0.accounts.map { label($0.id) }.joined(separator: " or ") } ?? ""
                 let title: String, body: String
                 switch reserve?.kind {
                 case .billing:
